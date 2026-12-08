@@ -28,7 +28,7 @@ namespace Sample.RedisInterface
             // Check for demo mode
             if (args.Length > 0 && args[0].Equals("--demo", StringComparison.OrdinalIgnoreCase))
             {
-                var demoArgs = new string[args.Length - 1];
+                string[] demoArgs = new string[args.Length - 1];
                 Array.Copy(args, 1, demoArgs, 0, demoArgs.Length);
                 await Demo.RunAuthenticationDemo(demoArgs);
                 return;
@@ -36,7 +36,7 @@ namespace Sample.RedisInterface
 
             int port = 6379;
 
-            if (args.Length > 0 && int.TryParse(args[0], out var customPort))
+            if (args.Length > 0 && int.TryParse(args[0], out int customPort))
             {
                 port = customPort;
             }
@@ -45,7 +45,7 @@ namespace Sample.RedisInterface
             Console.WriteLine("Use --demo to run with authentication demo");
             Console.WriteLine("Press any key to stop the server...");
 
-            var server = new RedisInterfaceServer(port);
+            RedisInterfaceServer server = new RedisInterfaceServer(port);
             await server.StartAsync();
 
             try

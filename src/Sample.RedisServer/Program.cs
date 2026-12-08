@@ -26,7 +26,7 @@ namespace Sample.RedisServer
         {
             int port = 6379;
 
-            if (args.Length > 0 && int.TryParse(args[0], out var customPort))
+            if (args.Length > 0 && int.TryParse(args[0], out int customPort))
             {
                 port = customPort;
             }
@@ -34,7 +34,7 @@ namespace Sample.RedisServer
             Console.WriteLine($"Starting Sample Redis Server on port {port}");
             Console.WriteLine("Press any key to stop the server...");
 
-            var server = new RedisServer(port);
+            RedisServer server = new RedisServer(port);
             await server.StartAsync();
 
             try

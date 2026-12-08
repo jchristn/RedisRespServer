@@ -167,15 +167,16 @@ namespace Redish.Server.Utilities
         /// <summary>
         /// Gets managed memory statistics from the garbage collector.
         /// </summary>
-        /// <returns>A tuple containing (totalMemory, gen0Collections, gen1Collections, gen2Collections).</returns>
-        public static (long TotalMemory, int Gen0Collections, int Gen1Collections, int Gen2Collections) GetManagedMemoryStats()
+        /// <returns>A <see cref="ManagedMemoryStats"/> containing total memory and per-generation collection counts.</returns>
+        public static ManagedMemoryStats GetManagedMemoryStats()
         {
-            return (
-                TotalMemory: GC.GetTotalMemory(false),
-                Gen0Collections: GC.CollectionCount(0),
-                Gen1Collections: GC.CollectionCount(1),
-                Gen2Collections: GC.CollectionCount(2)
-            );
+            return new ManagedMemoryStats
+            {
+                TotalMemory = GC.GetTotalMemory(false),
+                Gen0Collections = GC.CollectionCount(0),
+                Gen1Collections = GC.CollectionCount(1),
+                Gen2Collections = GC.CollectionCount(2)
+            };
         }
 
         private static long GetWindowsPhysicalMemory()

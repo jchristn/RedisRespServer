@@ -44,7 +44,7 @@ namespace Sample.RedisInterface
             {
                 if (double.TryParse(scoreMembers[i].ToString(), out double score))
                 {
-                    var member = scoreMembers[i + 1].ToString() ?? "";
+                    string member = scoreMembers[i + 1].ToString() ?? "";
                     if (!Members.ContainsKey(member))
                         count++;
                     Members[member] = score;
@@ -61,7 +61,7 @@ namespace Sample.RedisInterface
         public int ZRem(params string[] members)
         {
             int count = 0;
-            foreach (var member in members)
+            foreach (string member in members)
             {
                 if (Members.Remove(member))
                     count++;
@@ -76,7 +76,7 @@ namespace Sample.RedisInterface
         /// <returns>The score, or null if the member doesn't exist.</returns>
         public double? ZScore(string member)
         {
-            return Members.TryGetValue(member, out var score) ? score : null;
+            return Members.TryGetValue(member, out double score) ? score : null;
         }
 
         /// <summary>
@@ -94,7 +94,7 @@ namespace Sample.RedisInterface
         /// <returns>An array of members, optionally with scores.</returns>
         public string[] ZRange(int start, int stop, bool withScores = false)
         {
-            var sorted = Members.OrderBy(kvp => kvp.Value).ToList();
+            List<KeyValuePair<string, double>> sorted = Members.OrderBy(kvp => kvp.Value).ToList();
             
             if (sorted.Count == 0) return new string[0];
             
@@ -108,7 +108,7 @@ namespace Sample.RedisInterface
             
             if (start > stop) return new string[0];
             
-            var result = new List<string>();
+            List<string> result = new List<string>();
             for (int i = start; i <= stop; i++)
             {
                 result.Add(sorted[i].Key);
@@ -127,7 +127,7 @@ namespace Sample.RedisInterface
         /// <returns>The new score.</returns>
         public double ZIncrBy(double increment, string member)
         {
-            var newScore = (Members.TryGetValue(member, out var currentScore) ? currentScore : 0) + increment;
+            double newScore = (Members.TryGetValue(member, out double currentScore) ? currentScore : 0) + increment;
             Members[member] = newScore;
             return newScore;
         }

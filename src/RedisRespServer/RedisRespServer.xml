@@ -1515,6 +1515,38 @@
             </summary>
             <param name="e">The event data containing the error information.</param>
         </member>
+        <member name="T:RedisResp.RespParser">
+            <summary>
+            Parses RESP2 and RESP3 messages from buffered client data.
+            </summary>
+            <remarks>
+            Parsing is stateless: each call inspects the data from its start and returns null when a complete
+            message is not yet available, so the caller can wait for more bytes.
+            </remarks>
+        </member>
+        <member name="M:RedisResp.RespParser.IsRespPrefix(System.Char)">
+            <summary>
+            Determines whether a character is a RESP2 or RESP3 type prefix.
+            </summary>
+            <param name="c">The leading character of a message.</param>
+            <returns>True when the character introduces a RESP type.</returns>
+        </member>
+        <member name="M:RedisResp.RespParser.TryParseRespMessageWithBytes(System.String,System.Collections.Generic.List{System.Byte},System.Int32)">
+            <summary>
+            Attempts to parse one complete RESP message from the start of the supplied data, preserving the raw bytes of bulk strings.
+            </summary>
+            <param name="data">The buffered data, beginning at the message to parse.</param>
+            <param name="rawByteBuffer">The raw bytes backing the buffered data.</param>
+            <param name="byteOffset">The offset into <paramref name="rawByteBuffer"/> at which <paramref name="data"/> begins.</param>
+            <returns>The parse result, or null when the data is incomplete or not a recognized RESP message.</returns>
+        </member>
+        <member name="M:RedisResp.RespParser.TryParseRespMessage(System.String)">
+            <summary>
+            Attempts to parse one complete RESP2 message from the start of the supplied string.
+            </summary>
+            <param name="data">The buffered data, beginning at the message to parse.</param>
+            <returns>The parse result, or null when the data is incomplete or not a recognized RESP message.</returns>
+        </member>
         <member name="T:RedisResp.RespParseResult">
             <summary>
             Represents the result of parsing a RESP message.

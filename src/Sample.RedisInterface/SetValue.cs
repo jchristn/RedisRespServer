@@ -37,7 +37,7 @@ namespace Sample.RedisInterface
         public int SAdd(params string[] values)
         {
             int count = 0;
-            foreach (var value in values)
+            foreach (string value in values)
             {
                 if (Members.Add(value))
                     count++;
@@ -53,7 +53,7 @@ namespace Sample.RedisInterface
         public int SRem(params string[] values)
         {
             int count = 0;
-            foreach (var value in values)
+            foreach (string value in values)
             {
                 if (Members.Remove(value))
                     count++;
@@ -93,7 +93,7 @@ namespace Sample.RedisInterface
         public string? SPop()
         {
             if (Members.Count == 0) return null;
-            var member = Members.First();
+            string member = Members.First();
             Members.Remove(member);
             return member;
         }
@@ -107,9 +107,9 @@ namespace Sample.RedisInterface
         {
             if (Members.Count == 0) return new string[0];
             
-            var random = new Random();
-            var members = Members.ToArray();
-            var result = new List<string>();
+            Random random = new Random();
+            string[] members = Members.ToArray();
+            List<string> result = new List<string>();
             
             for (int i = 0; i < Math.Min(count, members.Length); i++)
             {

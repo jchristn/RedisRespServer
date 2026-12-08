@@ -1,7 +1,6 @@
 namespace Sample.RedisClient
 {
     using System;
-    using System.IO;
     using System.Net.Sockets;
     using System.Text;
     using System.Threading;
@@ -151,13 +150,13 @@ namespace Sample.RedisClient
 
             try
             {
-                var respCommand = FormatAsRespCommand(command);
-                var requestData = Encoding.UTF8.GetBytes(respCommand);
+                string respCommand = RedisResponseFormatter.FormatAsRespCommand(command);
+                byte[] requestData = Encoding.UTF8.GetBytes(respCommand);
                 
                 await _Stream!.WriteAsync(requestData, 0, requestData.Length, cancellationToken).ConfigureAwait(false);
                 await _Stream.FlushAsync(cancellationToken).ConfigureAwait(false);
 
-                var response = await ReadResponseAsync(cancellationToken).ConfigureAwait(false);
+                RedisResponse response = await ReadResponseAsync(cancellationToken).ConfigureAwait(false);
                 DisplayResponse(response);
             }
             catch (Exception ex)
@@ -187,8 +186,8 @@ namespace Sample.RedisClient
             if (!IsConnected)
                 throw new InvalidOperationException("Not connected to server.");
 
-            var respCommand = FormatAsRespCommand(command);
-            var requestData = Encoding.UTF8.GetBytes(respCommand);
+            string respCommand = RedisResponseFormatter.FormatAsRespCommand(command);
+            byte[] requestData = Encoding.UTF8.GetBytes(respCommand);
             
             await _Stream!.WriteAsync(requestData, 0, requestData.Length, cancellationToken).ConfigureAwait(false);
             await _Stream.FlushAsync(cancellationToken).ConfigureAwait(false);
@@ -332,7 +331,7 @@ namespace Sample.RedisClient
         /// This method sends an MSET command to set multiple key-value pairs atomically.
         /// All keys are set together as a single operation.
         /// </remarks>
-        public async Task MsetAsync(params (string key, string value)[] keyValuePairs)
+        public async Task MsetAsync(params KeyValueEntry[] keyValuePairs)
         {
             await MsetAsync(CancellationToken.None, keyValuePairs).ConfigureAwait(false);
         }
@@ -350,20 +349,20 @@ namespace Sample.RedisClient
         /// This method sends an MSET command to set multiple key-value pairs atomically.
         /// All keys are set together as a single operation.
         /// </remarks>
-        public async Task MsetAsync(CancellationToken cancellationToken, params (string key, string value)[] keyValuePairs)
+        public async Task MsetAsync(CancellationToken cancellationToken, params KeyValueEntry[] keyValuePairs)
         {
             if (keyValuePairs == null)
                 throw new ArgumentNullException(nameof(keyValuePairs));
             if (keyValuePairs.Length == 0)
                 throw new ArgumentException("At least one key-value pair is required.", nameof(keyValuePairs));
 
-            var commandParts = new List<string> { "MSET" };
-            foreach (var (key, value) in keyValuePairs)
+            List<string> commandParts = new List<string> { "MSET" };
+            foreach (KeyValueEntry pair in keyValuePairs)
             {
-                if (string.IsNullOrEmpty(key))
+                if (string.IsNullOrEmpty(pair.Key))
                     throw new ArgumentException("Keys cannot be null or empty.", nameof(keyValuePairs));
-                commandParts.Add(key);
-                commandParts.Add(value ?? "");
+                commandParts.Add(pair.Key);
+                commandParts.Add(pair.Value ?? "");
             }
 
             await ExecuteCommandAsync(string.Join(" ", commandParts), cancellationToken).ConfigureAwait(false);
@@ -406,13 +405,13 @@ namespace Sample.RedisClient
             if (keys.Length == 0)
                 throw new ArgumentException("At least one key is required.", nameof(keys));
 
-            foreach (var key in keys)
+            foreach (string key in keys)
             {
                 if (string.IsNullOrEmpty(key))
                     throw new ArgumentException("Keys cannot be null or empty.", nameof(keys));
             }
 
-            var command = $"MGET {string.Join(" ", keys)}";
+            string command = $"MGET {string.Join(" ", keys)}";
             await ExecuteCommandAsync(command, cancellationToken).ConfigureAwait(false);
         }
 
@@ -490,7 +489,7 @@ namespace Sample.RedisClient
         /// This method sends an HMSET command to set multiple field-value pairs in a hash.
         /// If the hash doesn't exist, it will be created.
         /// </remarks>
-        public async Task HmsetAsync(string key, params (string field, string value)[] fieldValuePairs)
+        public async Task HmsetAsync(string key, params FieldValueEntry[] fieldValuePairs)
         {
             await HmsetAsync(key, CancellationToken.None, fieldValuePairs).ConfigureAwait(false);
         }
@@ -509,7 +508,7 @@ namespace Sample.RedisClient
         /// This method sends an HMSET command to set multiple field-value pairs in a hash.
         /// If the hash doesn't exist, it will be created.
         /// </remarks>
-        public async Task HmsetAsync(string key, CancellationToken cancellationToken, params (string field, string value)[] fieldValuePairs)
+        public async Task HmsetAsync(string key, CancellationToken cancellationToken, params FieldValueEntry[] fieldValuePairs)
         {
             if (string.IsNullOrEmpty(key))
                 throw new ArgumentNullException(nameof(key));
@@ -518,13 +517,13 @@ namespace Sample.RedisClient
             if (fieldValuePairs.Length == 0)
                 throw new ArgumentException("At least one field-value pair is required.", nameof(fieldValuePairs));
 
-            var commandParts = new List<string> { "HMSET", key };
-            foreach (var (field, value) in fieldValuePairs)
+            List<string> commandParts = new List<string> { "HMSET", key };
+            foreach (FieldValueEntry pair in fieldValuePairs)
             {
-                if (string.IsNullOrEmpty(field))
+                if (string.IsNullOrEmpty(pair.Field))
                     throw new ArgumentException("Fields cannot be null or empty.", nameof(fieldValuePairs));
-                commandParts.Add(field);
-                commandParts.Add(value ?? "");
+                commandParts.Add(pair.Field);
+                commandParts.Add(pair.Value ?? "");
             }
 
             await ExecuteCommandAsync(string.Join(" ", commandParts), cancellationToken).ConfigureAwait(false);
@@ -630,7 +629,7 @@ namespace Sample.RedisClient
         /// </remarks>
         public async Task InfoAsync(string? section = null, CancellationToken cancellationToken = default)
         {
-            var command = string.IsNullOrEmpty(section) ? "INFO" : $"INFO {section}";
+            string command = string.IsNullOrEmpty(section) ? "INFO" : $"INFO {section}";
             await ExecuteCommandAsync(command, cancellationToken).ConfigureAwait(false);
         }
 
@@ -708,14 +707,14 @@ namespace Sample.RedisClient
             try
             {
                 // Format as RESP command with binary data
-                var sb = new StringBuilder();
+                StringBuilder sb = new StringBuilder();
                 sb.AppendLine("*2");
                 sb.AppendLine("$4");
                 sb.AppendLine("ECHO");
                 sb.AppendLine($"${data.Length}");
 
-                var commandPrefix = Encoding.UTF8.GetBytes(sb.ToString());
-                var commandSuffix = Encoding.UTF8.GetBytes("\r\n");
+                byte[] commandPrefix = Encoding.UTF8.GetBytes(sb.ToString());
+                byte[] commandSuffix = Encoding.UTF8.GetBytes("\r\n");
 
                 // Write command prefix
                 await _Stream!.WriteAsync(commandPrefix, 0, commandPrefix.Length, cancellationToken).ConfigureAwait(false);
@@ -725,7 +724,7 @@ namespace Sample.RedisClient
                 await _Stream.WriteAsync(commandSuffix, 0, commandSuffix.Length, cancellationToken).ConfigureAwait(false);
                 await _Stream.FlushAsync(cancellationToken).ConfigureAwait(false);
 
-                var response = await ReadResponseAsync(cancellationToken).ConfigureAwait(false);
+                RedisResponse response = await ReadResponseAsync(cancellationToken).ConfigureAwait(false);
                 DisplayResponse(response);
             }
             catch (Exception ex)
@@ -797,7 +796,7 @@ namespace Sample.RedisClient
 
                 // 8. Echo test with binary data (simulating handshake tracer)
                 Console.WriteLine("Sending echo handshake tracer...");
-                var binaryData = new byte[] { 0x45, 0x3A, 0x72, 0x78, 0x77, 0x3F, 0x4F, 0x48, 0x3F, 0x3F, 0x69, 0x55, 0x3E, 0x22, 0x61, 0xB5 };
+                byte[] binaryData = new byte[] { 0x45, 0x3A, 0x72, 0x78, 0x77, 0x3F, 0x4F, 0x48, 0x3F, 0x3F, 0x69, 0x55, 0x3E, 0x22, 0x61, 0xB5 };
                 await EchoBinaryAsync(binaryData, cancellationToken).ConfigureAwait(false);
 
                 // 9. Get replication info again
@@ -873,278 +872,29 @@ namespace Sample.RedisClient
 
         private async Task<RedisResponse> ReadResponseAsync(CancellationToken cancellationToken = default)
         {
-            var buffer = new byte[4096];
-            var responseBuilder = new StringBuilder();
+            byte[] buffer = new byte[4096];
+            StringBuilder responseBuilder = new StringBuilder();
             
             while (true)
             {
-                var bytesRead = await _Stream!.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
+                int bytesRead = await _Stream!.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
                 if (bytesRead == 0)
                     throw new InvalidOperationException("Connection closed by server");
 
-                var data = Encoding.UTF8.GetString(buffer, 0, bytesRead);
+                string data = Encoding.UTF8.GetString(buffer, 0, bytesRead);
                 responseBuilder.Append(data);
 
-                var response = responseBuilder.ToString();
-                if (IsCompleteResponse(response))
+                string response = responseBuilder.ToString();
+                if (RedisResponseParser.IsCompleteResponse(response))
                 {
-                    return ParseResponse(response);
+                    return RedisResponseParser.ParseResponse(response);
                 }
             }
-        }
-
-        private bool IsCompleteResponse(string response)
-        {
-            if (string.IsNullOrEmpty(response)) return false;
-            
-            var firstChar = response[0];
-            
-            return firstChar switch
-            {
-                '+' or '-' or ':' => response.Contains("\r\n"),
-                '$' => ParseBulkStringComplete(response),
-                '*' => ParseArrayComplete(response),
-                _ => false
-            };
-        }
-
-        private bool ParseBulkStringComplete(string response)
-        {
-            if (!response.StartsWith("$")) return false;
-            
-            // Find the first \r\n to get the length line
-            var firstCrLf = response.IndexOf("\r\n");
-            if (firstCrLf == -1) return false;
-            
-            var lengthLine = response[..firstCrLf];
-            if (!int.TryParse(lengthLine[1..], out var length))
-                return false;
-            
-            if (length == -1) 
-                return response.Length >= firstCrLf + 2; // $-1\r\n (just need the final \r\n)
-            
-            // Calculate expected total response length: $<length>\r\n<content>\r\n
-            var expectedLength = lengthLine.Length + 2 + length + 2; // header + \r\n + content + \r\n
-            return response.Length >= expectedLength;
-        }
-
-        private bool ParseArrayComplete(string response)
-        {
-            if (!response.StartsWith("*")) return false;
-            
-            // Find the first \r\n to get the count line
-            var firstCrLf = response.IndexOf("\r\n");
-            if (firstCrLf == -1) return false;
-            
-            var countLine = response[..firstCrLf];
-            if (!int.TryParse(countLine[1..], out var count))
-                return false;
-            
-            if (count == -1) return true; // Null array
-            
-            var position = firstCrLf + 2; // Skip past the first \r\n
-            
-            // Check if we have all array elements
-            for (int i = 0; i < count; i++)
-            {
-                if (position >= response.Length) return false;
-                
-                var elementType = response[position];
-                
-                // Calculate where this element should end
-                switch (elementType)
-                {
-                    case '+': // Simple string
-                    case '-': // Error  
-                    case ':': // Integer
-                        var elementEnd = response.IndexOf("\r\n", position);
-                        if (elementEnd == -1) return false;
-                        position = elementEnd + 2;
-                        break;
-                        
-                    case '$': // Bulk string
-                        var lengthEnd = response.IndexOf("\r\n", position);
-                        if (lengthEnd == -1) return false;
-                        
-                        var lengthStr = response[(position + 1)..lengthEnd];
-                        if (!int.TryParse(lengthStr, out var bulkLength)) return false;
-                        
-                        if (bulkLength == -1)
-                        {
-                            position = lengthEnd + 2; // Just $-1\r\n
-                        }
-                        else
-                        {
-                            var expectedEnd = lengthEnd + 2 + bulkLength + 2; // $<len>\r\n<content>\r\n
-                            if (response.Length < expectedEnd) return false;
-                            position = expectedEnd;
-                        }
-                        break;
-                        
-                    case '*': // Nested array
-                        return false; // Simplified - don't support nested arrays for completion check
-                        
-                    default:
-                        return false; // Unknown element type
-                }
-            }
-            
-            return true; // All elements accounted for
-        }
-
-        private RedisResponse ParseResponse(string response)
-        {
-            if (string.IsNullOrEmpty(response))
-                return new RedisResponse(RedisResponseType.Error, "Empty response");
-
-            var firstChar = response[0];
-            
-            return firstChar switch
-            {
-                '+' => ParseSimpleString(response),
-                '-' => ParseError(response),
-                ':' => ParseInteger(response),
-                '$' => ParseBulkString(response),
-                '*' => ParseArray(response),
-                _ => new RedisResponse(RedisResponseType.Error, $"Unknown response type: {firstChar}")
-            };
-        }
-
-        private RedisResponse ParseSimpleString(string response)
-        {
-            var content = response[1..].TrimEnd('\r', '\n');
-            return new RedisResponse(RedisResponseType.SimpleString, content);
-        }
-
-        private RedisResponse ParseError(string response)
-        {
-            var content = response[1..].TrimEnd('\r', '\n');
-            return new RedisResponse(RedisResponseType.Error, content);
-        }
-
-        private RedisResponse ParseInteger(string response)
-        {
-            var content = response[1..].TrimEnd('\r', '\n');
-            if (long.TryParse(content, out var value))
-            {
-                return new RedisResponse(RedisResponseType.Integer, value);
-            }
-            return new RedisResponse(RedisResponseType.Error, $"Invalid integer: {content}");
-        }
-
-        private RedisResponse ParseBulkString(string response)
-        {
-            if (!response.StartsWith("$"))
-                return new RedisResponse(RedisResponseType.Error, "Invalid bulk string format");
-
-            // Find the first \r\n to get the length line
-            var firstCrLf = response.IndexOf("\r\n");
-            if (firstCrLf == -1)
-                return new RedisResponse(RedisResponseType.Error, "Invalid bulk string format");
-
-            var lengthLine = response[..firstCrLf];
-            if (!int.TryParse(lengthLine[1..], out var length))
-                return new RedisResponse(RedisResponseType.Error, "Invalid bulk string length");
-
-            if (length == -1)
-                return new RedisResponse(RedisResponseType.Null, null);
-
-            // Extract content starting after the first \r\n
-            var contentStartIndex = firstCrLf + 2;
-            if (response.Length < contentStartIndex + length)
-                return new RedisResponse(RedisResponseType.Error, "Incomplete bulk string");
-
-            var content = response.Substring(contentStartIndex, length);
-            return new RedisResponse(RedisResponseType.BulkString, content);
-        }
-
-        private RedisResponse ParseArray(string response)
-        {
-            if (!response.StartsWith("*"))
-                return new RedisResponse(RedisResponseType.Error, "Invalid array format");
-
-            // Find the first \r\n to get the count line
-            var firstCrLf = response.IndexOf("\r\n");
-            if (firstCrLf == -1)
-                return new RedisResponse(RedisResponseType.Error, "Invalid array format");
-
-            var countLine = response[..firstCrLf];
-            if (!int.TryParse(countLine[1..], out var count))
-                return new RedisResponse(RedisResponseType.Error, "Invalid array count");
-
-            if (count == -1)
-                return new RedisResponse(RedisResponseType.Null, null);
-
-            var elements = new List<object>();
-            var position = firstCrLf + 2; // Skip past the first \r\n
-
-            for (int i = 0; i < count; i++)
-            {
-                if (position >= response.Length)
-                    return new RedisResponse(RedisResponseType.Error, "Incomplete array");
-
-                // Determine the type of the current element
-                var elementType = response[position];
-                var elementEnd = position;
-
-                // Find the end of this element based on its type
-                switch (elementType)
-                {
-                    case '+': // Simple string
-                    case '-': // Error
-                    case ':': // Integer
-                        elementEnd = response.IndexOf("\r\n", position);
-                        if (elementEnd == -1) 
-                            return new RedisResponse(RedisResponseType.Error, "Incomplete array element");
-                        elementEnd += 2; // Include the \r\n
-                        break;
-
-                    case '$': // Bulk string
-                        var lengthEnd = response.IndexOf("\r\n", position);
-                        if (lengthEnd == -1)
-                            return new RedisResponse(RedisResponseType.Error, "Incomplete bulk string length");
-                        
-                        var lengthStr = response[(position + 1)..lengthEnd];
-                        if (!int.TryParse(lengthStr, out var bulkLength))
-                            return new RedisResponse(RedisResponseType.Error, "Invalid bulk string length");
-                        
-                        if (bulkLength == -1)
-                        {
-                            elementEnd = lengthEnd + 2; // Just $-1\r\n
-                        }
-                        else
-                        {
-                            elementEnd = lengthEnd + 2 + bulkLength + 2; // $<len>\r\n<content>\r\n
-                        }
-                        break;
-
-                    case '*': // Nested array - recursively calculate size
-                        var nestedCountEnd = response.IndexOf("\r\n", position);
-                        if (nestedCountEnd == -1)
-                            return new RedisResponse(RedisResponseType.Error, "Incomplete nested array");
-                        
-                        // For simplicity, find the end by recursively parsing
-                        // This is a simplified approach - in practice you'd need full recursive parsing
-                        return new RedisResponse(RedisResponseType.Error, "Nested arrays not fully supported");
-
-                    default:
-                        return new RedisResponse(RedisResponseType.Error, $"Unknown element type: {elementType}");
-                }
-
-                // Extract the element response
-                var elementResponse = response[position..elementEnd];
-                var elementResult = ParseResponse(elementResponse);
-                elements.Add(elementResult.Value ?? "(null)");
-                
-                position = elementEnd;
-            }
-
-            return new RedisResponse(RedisResponseType.Array, elements);
         }
 
         private void DisplayResponse(RedisResponse response)
         {
-            Console.WriteLine($"Response: {FormatResponse(response)}");
+            Console.WriteLine($"Response: {RedisResponseFormatter.FormatResponse(response)}");
             
             if (_DebugLogging)
             {
@@ -1155,49 +905,6 @@ namespace Sample.RedisClient
                     Console.WriteLine($"DEBUG Raw response value: {response.Value}");
                 }
             }
-        }
-
-        private string FormatResponse(RedisResponse response)
-        {
-            return response.Type switch
-            {
-                RedisResponseType.SimpleString => $"(string) \"{response.Value}\"",
-                RedisResponseType.Error => $"(error) {response.Value}",
-                RedisResponseType.Integer => $"(integer) {response.Value}",
-                RedisResponseType.BulkString => response.Value != null ? $"(string) \"{response.Value}\"" : "(nil)",
-                RedisResponseType.Null => "(nil)",
-                RedisResponseType.Array => FormatArray(response.Value as List<object>),
-                _ => $"(unknown) {response.Value}"
-            };
-        }
-
-        private string FormatArray(List<object>? array)
-        {
-            if (array == null || array.Count == 0)
-                return "(empty list or set)";
-
-            var result = new StringBuilder();
-            for (int i = 0; i < array.Count; i++)
-            {
-                result.AppendLine($"{i + 1}) \"{array[i]}\"");
-            }
-            return result.ToString().TrimEnd();
-        }
-
-        private string FormatAsRespCommand(string command)
-        {
-            var parts = command.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var sb = new StringBuilder();
-            
-            sb.AppendLine($"*{parts.Length}");
-            
-            foreach (var part in parts)
-            {
-                sb.AppendLine($"${part.Length}");
-                sb.AppendLine(part);
-            }
-            
-            return sb.ToString();
         }
     }
 }

@@ -67,8 +67,8 @@ namespace Sample.RedisServer
         /// <returns>An array of alternating field names and values.</returns>
         public string[] GetAll()
         {
-            var result = new List<string>();
-            foreach (var kvp in Fields)
+            List<string> result = new List<string>();
+            foreach (KeyValuePair<string, string> kvp in Fields)
             {
                 result.Add(kvp.Key);
                 result.Add(kvp.Value);

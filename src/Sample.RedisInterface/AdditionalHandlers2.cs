@@ -12,11 +12,11 @@ namespace Sample.RedisInterface
             if (commandArgs.Length < 4 || (commandArgs.Length - 2) % 2 != 0)
                 return "-ERR wrong number of arguments for 'zadd' command\r\n";
 
-            var key = commandArgs[1];
-            var scoreMembers = commandArgs.Skip(2).Cast<object>().ToArray();
+            string key = commandArgs[1];
+            object[] scoreMembers = commandArgs.Skip(2).Cast<object>().ToArray();
             
             SortedSetValue sortedSetValue;
-            if (_Storage.TryGetValue(key, out var existingValue) && !existingValue.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? existingValue) && !existingValue.IsExpired)
             {
                 if (existingValue is SortedSetValue existing)
                     sortedSetValue = existing;
@@ -46,10 +46,10 @@ namespace Sample.RedisInterface
             if (commandArgs.Length < 3)
                 return "-ERR wrong number of arguments for 'zrem' command\r\n";
 
-            var key = commandArgs[1];
-            var members = commandArgs.Skip(2).ToArray();
+            string key = commandArgs[1];
+            string[] members = commandArgs.Skip(2).ToArray();
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is SortedSetValue sortedSetValue)
                 {
@@ -74,14 +74,14 @@ namespace Sample.RedisInterface
             if (commandArgs.Length != 3)
                 return "-ERR wrong number of arguments for 'zscore' command\r\n";
 
-            var key = commandArgs[1];
-            var member = commandArgs[2];
+            string key = commandArgs[1];
+            string member = commandArgs[2];
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is SortedSetValue sortedSetValue)
                 {
-                    var score = sortedSetValue.ZScore(member);
+                    double? score = sortedSetValue.ZScore(member);
                     if (score.HasValue)
                     {
                         Console.WriteLine($"Executed: ZSCORE {key} {member} -> {score.Value}");
@@ -110,9 +110,9 @@ namespace Sample.RedisInterface
             if (commandArgs.Length != 2)
                 return "-ERR wrong number of arguments for 'zcard' command\r\n";
 
-            var key = commandArgs[1];
+            string key = commandArgs[1];
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is SortedSetValue sortedSetValue)
                 {
@@ -137,20 +137,20 @@ namespace Sample.RedisInterface
             if (commandArgs.Length < 4)
                 return "-ERR wrong number of arguments for 'zrange' command\r\n";
 
-            var key = commandArgs[1];
-            if (!int.TryParse(commandArgs[2], out var start) || !int.TryParse(commandArgs[3], out var stop))
+            string key = commandArgs[1];
+            if (!int.TryParse(commandArgs[2], out int start) || !int.TryParse(commandArgs[3], out int stop))
                 return "-ERR value is not an integer or out of range\r\n";
             
             bool withScores = commandArgs.Length > 4 && commandArgs[4].ToUpper() == "WITHSCORES";
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is SortedSetValue sortedSetValue)
                 {
-                    var range = sortedSetValue.ZRange(start, stop, withScores);
-                    var response = new StringBuilder();
+                    string[] range = sortedSetValue.ZRange(start, stop, withScores);
+                    StringBuilder response = new StringBuilder();
                     response.Append($"*{range.Length}\r\n");
-                    foreach (var item in range)
+                    foreach (string item in range)
                     {
                         response.Append($"${item.Length}\r\n{item}\r\n");
                     }
@@ -174,13 +174,13 @@ namespace Sample.RedisInterface
             if (commandArgs.Length != 4)
                 return "-ERR wrong number of arguments for 'zincrby' command\r\n";
 
-            var key = commandArgs[1];
-            if (!double.TryParse(commandArgs[2], out var increment))
+            string key = commandArgs[1];
+            if (!double.TryParse(commandArgs[2], out double increment))
                 return "-ERR value is not a valid float\r\n";
-            var member = commandArgs[3];
+            string member = commandArgs[3];
             
             SortedSetValue sortedSetValue;
-            if (_Storage.TryGetValue(key, out var existingValue) && !existingValue.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? existingValue) && !existingValue.IsExpired)
             {
                 if (existingValue is SortedSetValue existing)
                     sortedSetValue = existing;
@@ -204,13 +204,13 @@ namespace Sample.RedisInterface
             if (commandArgs.Length < 4)
                 return "-ERR wrong number of arguments for 'json.set' command\r\n";
 
-            var key = commandArgs[1];
-            var path = commandArgs[2];
-            var jsonValue = commandArgs[3];
+            string key = commandArgs[1];
+            string path = commandArgs[2];
+            string jsonValue = commandArgs[3];
             string? condition = commandArgs.Length > 4 ? commandArgs[4] : null;
             
             JsonValue jsonValueObj;
-            if (_Storage.TryGetValue(key, out var existingValue) && !existingValue.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? existingValue) && !existingValue.IsExpired)
             {
                 if (existingValue is JsonValue existing)
                     jsonValueObj = existing;
@@ -241,14 +241,14 @@ namespace Sample.RedisInterface
             if (commandArgs.Length < 2)
                 return "-ERR wrong number of arguments for 'json.get' command\r\n";
 
-            var key = commandArgs[1];
-            var path = commandArgs.Length > 2 ? commandArgs[2] : ".";
+            string key = commandArgs[1];
+            string path = commandArgs.Length > 2 ? commandArgs[2] : ".";
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is JsonValue jsonValue)
                 {
-                    var result = jsonValue.JsonGet(path);
+                    string? result = jsonValue.JsonGet(path);
                     if (result != null)
                     {
                         Console.WriteLine($"Executed: JSON.GET {key} {path} -> {result.Length} bytes");
@@ -277,10 +277,10 @@ namespace Sample.RedisInterface
             if (commandArgs.Length < 2)
                 return "-ERR wrong number of arguments for 'json.del' command\r\n";
 
-            var key = commandArgs[1];
-            var path = commandArgs.Length > 2 ? commandArgs[2] : ".";
+            string key = commandArgs[1];
+            string path = commandArgs.Length > 2 ? commandArgs[2] : ".";
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is JsonValue jsonValue)
                 {
@@ -306,12 +306,12 @@ namespace Sample.RedisInterface
             if (commandArgs.Length < 4 || (commandArgs.Length - 3) % 2 != 0)
                 return "-ERR wrong number of arguments for 'xadd' command\r\n";
 
-            var key = commandArgs[1];
-            var id = commandArgs[2];
-            var fields = commandArgs.Skip(3).ToArray();
+            string key = commandArgs[1];
+            string id = commandArgs[2];
+            string[] fields = commandArgs.Skip(3).ToArray();
             
             StreamValue streamValue;
-            if (_Storage.TryGetValue(key, out var existingValue) && !existingValue.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? existingValue) && !existingValue.IsExpired)
             {
                 if (existingValue is StreamValue existing)
                     streamValue = existing;
@@ -341,26 +341,26 @@ namespace Sample.RedisInterface
             if (commandArgs.Length < 4)
                 return "-ERR wrong number of arguments for 'xrange' command\r\n";
 
-            var key = commandArgs[1];
-            var start = commandArgs[2];
-            var end = commandArgs[3];
+            string key = commandArgs[1];
+            string start = commandArgs[2];
+            string end = commandArgs[3];
             int count = commandArgs.Length > 4 && commandArgs[4].ToUpper() == "COUNT" && commandArgs.Length > 5 ? 
-                (int.TryParse(commandArgs[5], out var c) ? c : -1) : -1;
+                (int.TryParse(commandArgs[5], out int c) ? c : -1) : -1;
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is StreamValue streamValue)
                 {
-                    var entries = streamValue.XRange(start, end, count);
-                    var response = new StringBuilder();
+                    StreamEntry[] entries = streamValue.XRange(start, end, count);
+                    StringBuilder response = new StringBuilder();
                     response.Append($"*{entries.Length}\r\n");
-                    foreach (var entry in entries)
+                    foreach (StreamEntry entry in entries)
                     {
                         response.Append($"*2\r\n"); // Entry array: [id, fields]
                         response.Append($"${entry.Id.Length}\r\n{entry.Id}\r\n");
                         
                         response.Append($"*{entry.Fields.Count * 2}\r\n"); // Fields array
-                        foreach (var field in entry.Fields)
+                        foreach (KeyValuePair<string, string> field in entry.Fields)
                         {
                             response.Append($"${field.Key.Length}\r\n{field.Key}\r\n");
                             response.Append($"${field.Value.Length}\r\n{field.Value}\r\n");
@@ -386,9 +386,9 @@ namespace Sample.RedisInterface
             if (commandArgs.Length != 2)
                 return "-ERR wrong number of arguments for 'xlen' command\r\n";
 
-            var key = commandArgs[1];
+            string key = commandArgs[1];
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is StreamValue streamValue)
                 {
@@ -413,10 +413,10 @@ namespace Sample.RedisInterface
             if (commandArgs.Length < 3)
                 return "-ERR wrong number of arguments for 'xdel' command\r\n";
 
-            var key = commandArgs[1];
-            var ids = commandArgs.Skip(2).ToArray();
+            string key = commandArgs[1];
+            string[] ids = commandArgs.Skip(2).ToArray();
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is StreamValue streamValue)
                 {
@@ -441,7 +441,7 @@ namespace Sample.RedisInterface
             if (commandArgs.Length < 2)
                 return "-ERR wrong number of arguments for 'xinfo' command\r\n";
 
-            var subcommand = commandArgs[1].ToUpper();
+            string subcommand = commandArgs[1].ToUpper();
             
             switch (subcommand)
             {
@@ -467,13 +467,13 @@ namespace Sample.RedisInterface
 
         private string HandleXinfoStreamCommand(string[] commandArgs)
         {
-            var key = commandArgs[2];
+            string key = commandArgs[2];
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is StreamValue streamValue)
                 {
-                    var response = new StringBuilder();
+                    StringBuilder response = new StringBuilder();
                     response.Append("*14\r\n"); // Stream info has 14 fields
                     
                     // length
@@ -524,7 +524,7 @@ namespace Sample.RedisInterface
 
         private string HandleXinfoGroupsCommand(string[] commandArgs)
         {
-            var key = commandArgs[2];
+            string key = commandArgs[2];
             
             // For simplicity, return empty array since we don't implement consumer groups
             Console.WriteLine($"Executed: XINFO GROUPS {key} -> empty");
@@ -533,8 +533,8 @@ namespace Sample.RedisInterface
 
         private string HandleXinfoConsumersCommand(string[] commandArgs)
         {
-            var key = commandArgs[2];
-            var group = commandArgs[3];
+            string key = commandArgs[2];
+            string group = commandArgs[3];
             
             // For simplicity, return empty array since we don't implement consumer groups
             Console.WriteLine($"Executed: XINFO CONSUMERS {key} {group} -> empty");

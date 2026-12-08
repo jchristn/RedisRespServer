@@ -12,11 +12,11 @@ namespace Sample.RedisInterface
             if (commandArgs.Length < 3)
                 return "-ERR wrong number of arguments for 'sadd' command\r\n";
 
-            var key = commandArgs[1];
-            var values = commandArgs.Skip(2).ToArray();
+            string key = commandArgs[1];
+            string[] values = commandArgs.Skip(2).ToArray();
             
             SetValue setValue;
-            if (_Storage.TryGetValue(key, out var existingValue) && !existingValue.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? existingValue) && !existingValue.IsExpired)
             {
                 if (existingValue is SetValue existing)
                     setValue = existing;
@@ -39,10 +39,10 @@ namespace Sample.RedisInterface
             if (commandArgs.Length < 3)
                 return "-ERR wrong number of arguments for 'srem' command\r\n";
 
-            var key = commandArgs[1];
-            var values = commandArgs.Skip(2).ToArray();
+            string key = commandArgs[1];
+            string[] values = commandArgs.Skip(2).ToArray();
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is SetValue setValue)
                 {
@@ -67,16 +67,16 @@ namespace Sample.RedisInterface
             if (commandArgs.Length != 2)
                 return "-ERR wrong number of arguments for 'smembers' command\r\n";
 
-            var key = commandArgs[1];
+            string key = commandArgs[1];
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is SetValue setValue)
                 {
-                    var members = setValue.SMembers();
-                    var response = new StringBuilder();
+                    string[] members = setValue.SMembers();
+                    StringBuilder response = new StringBuilder();
                     response.Append($"*{members.Length}\r\n");
-                    foreach (var member in members)
+                    foreach (string member in members)
                     {
                         response.Append($"${member.Length}\r\n{member}\r\n");
                     }
@@ -100,10 +100,10 @@ namespace Sample.RedisInterface
             if (commandArgs.Length != 3)
                 return "-ERR wrong number of arguments for 'sismember' command\r\n";
 
-            var key = commandArgs[1];
-            var member = commandArgs[2];
+            string key = commandArgs[1];
+            string member = commandArgs[2];
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is SetValue setValue)
                 {
@@ -128,9 +128,9 @@ namespace Sample.RedisInterface
             if (commandArgs.Length != 2)
                 return "-ERR wrong number of arguments for 'scard' command\r\n";
 
-            var key = commandArgs[1];
+            string key = commandArgs[1];
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is SetValue setValue)
                 {
@@ -155,13 +155,13 @@ namespace Sample.RedisInterface
             if (commandArgs.Length != 2)
                 return "-ERR wrong number of arguments for 'spop' command\r\n";
 
-            var key = commandArgs[1];
+            string key = commandArgs[1];
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is SetValue setValue)
                 {
-                    var popped = setValue.SPop();
+                    string? popped = setValue.SPop();
                     if (popped == null)
                     {
                         Console.WriteLine($"Executed: SPOP {key} -> (nil)");
@@ -187,16 +187,16 @@ namespace Sample.RedisInterface
             if (commandArgs.Length < 2 || commandArgs.Length > 3)
                 return "-ERR wrong number of arguments for 'srandmember' command\r\n";
 
-            var key = commandArgs[1];
+            string key = commandArgs[1];
             int count = 1;
             if (commandArgs.Length == 3 && !int.TryParse(commandArgs[2], out count))
                 return "-ERR value is not an integer or out of range\r\n";
             
-            if (_Storage.TryGetValue(key, out var value) && !value.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisResp.RedisValue? value) && !value.IsExpired)
             {
                 if (value is SetValue setValue)
                 {
-                    var members = setValue.SRandMember(count);
+                    string[] members = setValue.SRandMember(count);
                     if (commandArgs.Length == 2)
                     {
                         // Single member
@@ -211,9 +211,9 @@ namespace Sample.RedisInterface
                     else
                     {
                         // Multiple members
-                        var response = new StringBuilder();
+                        StringBuilder response = new StringBuilder();
                         response.Append($"*{members.Length}\r\n");
-                        foreach (var member in members)
+                        foreach (string member in members)
                         {
                             response.Append($"${member.Length}\r\n{member}\r\n");
                         }

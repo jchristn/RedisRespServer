@@ -50,18 +50,18 @@ namespace Sample.RedisInterface
             if (id == "*")
             {
                 // Auto-generate ID based on timestamp and sequence
-                var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                long timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 actualId = $"{timestamp}-{++LastId}";
             }
             else
             {
                 actualId = id;
                 // Update LastId if this is a higher ID
-                if (long.TryParse(id.Split('-')[0], out var idNum) && idNum > LastId)
+                if (long.TryParse(id.Split('-')[0], out long idNum) && idNum > LastId)
                     LastId = idNum;
             }
 
-            var entry = new StreamEntry { Id = actualId };
+            StreamEntry entry = new StreamEntry { Id = actualId };
             for (int i = 0; i < fields.Length; i += 2)
             {
                 entry.Fields[fields[i]] = fields[i + 1];
@@ -80,7 +80,7 @@ namespace Sample.RedisInterface
         /// <returns>An array of entries.</returns>
         public StreamEntry[] XRange(string start = "-", string end = "+", int count = -1)
         {
-            var result = Entries.AsEnumerable();
+            IEnumerable<StreamEntry> result = Entries.AsEnumerable();
 
             // Filter by start
             if (start != "-")
@@ -117,9 +117,9 @@ namespace Sample.RedisInterface
         public int XDel(params string[] ids)
         {
             int count = 0;
-            foreach (var id in ids)
+            foreach (string id in ids)
             {
-                var index = Entries.FindIndex(e => e.Id == id);
+                int index = Entries.FindIndex(e => e.Id == id);
                 if (index >= 0)
                 {
                     Entries.RemoveAt(index);

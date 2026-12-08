@@ -36,7 +36,7 @@ namespace RedisResp
             if (IsExpired)
                 return -2;
             
-            var remainingTime = ExpiresAt.Value - DateTime.UtcNow;
+            TimeSpan remainingTime = ExpiresAt.Value - DateTime.UtcNow;
             return Math.Max(0, (int)remainingTime.TotalSeconds);
         }
 

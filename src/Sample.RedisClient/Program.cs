@@ -44,7 +44,7 @@ namespace Sample.RedisClient
             Console.WriteLine($"Connecting to Redis server at {host}:{port}");
             Console.WriteLine();
 
-            var client = new RedisClient(host, port);
+            RedisClient client = new RedisClient(host, port);
             await RunInteractiveSessionAsync(client, CancellationToken.None).ConfigureAwait(false);
         }
 
@@ -89,7 +89,7 @@ namespace Sample.RedisClient
                 while (!cancellationToken.IsCancellationRequested)
                 {
                     Console.Write("Command [?/help]: ");
-                    var input = Console.ReadLine()?.Trim();
+                    string? input = Console.ReadLine()?.Trim();
                     
                     if (string.IsNullOrEmpty(input)) continue;
                     
@@ -167,18 +167,18 @@ namespace Sample.RedisClient
 
         private static async Task ProcessCommandAsync(RedisClient client, string input, CancellationToken cancellationToken = default)
         {
-            var parts = ParseCommand(input);
+            string[] parts = ParseCommand(input);
             if (parts.Length == 0) return;
 
-            var command = parts[0].ToUpperInvariant();
+            string command = parts[0].ToUpperInvariant();
 
             switch (command)
             {
                 case "SET":
                     if (parts.Length >= 3)
                     {
-                        var key = parts[1];
-                        var value = string.Join(" ", parts[2..]);
+                        string key = parts[1];
+                        string value = string.Join(" ", parts[2..]);
                         // Remove quotes if present
                         if (value.StartsWith("\"") && value.EndsWith("\"") && value.Length > 1)
                         {
@@ -196,7 +196,7 @@ namespace Sample.RedisClient
                 case "GET":
                     if (parts.Length >= 2)
                     {
-                        var key = parts[1];
+                        string key = parts[1];
                         await client.GetAsync(key, cancellationToken).ConfigureAwait(false);
                     }
                     else
@@ -209,7 +209,7 @@ namespace Sample.RedisClient
                 case "DEL":
                     if (parts.Length >= 2)
                     {
-                        var key = parts[1];
+                        string key = parts[1];
                         await client.DeleteAsync(key, cancellationToken).ConfigureAwait(false);
                     }
                     else
@@ -222,7 +222,7 @@ namespace Sample.RedisClient
                 case "EXISTS":
                     if (parts.Length >= 2)
                     {
-                        var key = parts[1];
+                        string key = parts[1];
                         await client.ExistsAsync(key, cancellationToken).ConfigureAwait(false);
                     }
                     else
@@ -233,7 +233,7 @@ namespace Sample.RedisClient
                     break;
 
                 case "KEYS":
-                    var pattern = parts.Length >= 2 ? parts[1] : "*";
+                    string pattern = parts.Length >= 2 ? parts[1] : "*";
                     await client.KeysAsync(pattern, cancellationToken).ConfigureAwait(false);
                     break;
 
@@ -243,7 +243,7 @@ namespace Sample.RedisClient
 
                 case "FLUSHDB":
                     Console.Write("Are you sure you want to delete all keys? Type 'YES' to confirm: ");
-                    var confirmation = Console.ReadLine()?.Trim();
+                    string? confirmation = Console.ReadLine()?.Trim();
                     if (confirmation == "YES")
                     {
                         await client.FlushDatabaseAsync(cancellationToken).ConfigureAwait(false);
@@ -263,8 +263,8 @@ namespace Sample.RedisClient
 
         private static string[] ParseCommand(string input)
         {
-            var parts = new List<string>();
-            var current = new System.Text.StringBuilder();
+            List<string> parts = new List<string>();
+            System.Text.StringBuilder current = new System.Text.StringBuilder();
             bool inQuotes = false;
             bool escapeNext = false;
 

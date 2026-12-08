@@ -25,7 +25,7 @@ namespace Sample.RedisInterface
         public static async Task RunAuthenticationDemo(string[] args)
         {
             int port = 6380;
-            if (args.Length > 0 && int.TryParse(args[0], out var customPort))
+            if (args.Length > 0 && int.TryParse(args[0], out int customPort))
             {
                 port = customPort;
             }
@@ -38,7 +38,7 @@ namespace Sample.RedisInterface
             Console.WriteLine("  - All other attempts -> DENIED");
             Console.WriteLine();
 
-            var server = new RedisInterfaceServer(port);
+            RedisInterfaceServer server = new RedisInterfaceServer(port);
 
             // Set up custom authentication logic
             server.RespInterface.Authenticate = (username, password) =>
@@ -69,8 +69,8 @@ namespace Sample.RedisInterface
             server.RespInterface.ClientDisconnectedAction = (e) =>
             {
                 // Try to get client info to show the name if it was set
-                var clientInfo = server.RespInterface.Listener.RetrieveClientByGuid(e.GUID);
-                var clientName = clientInfo?.Name ?? "unnamed";
+                RedisResp.ClientInfo clientInfo = server.RespInterface.Listener.RetrieveClientByGuid(e.GUID);
+                string clientName = clientInfo?.Name ?? "unnamed";
                 Console.WriteLine($"[CLIENT] Disconnected: {e.GUID} (name: {clientName}) - {e.Reason}");
             };
 

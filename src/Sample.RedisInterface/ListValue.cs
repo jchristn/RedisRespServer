@@ -58,7 +58,7 @@ namespace Sample.RedisInterface
         public string? RPop()
         {
             if (Elements.Count == 0) return null;
-            var value = Elements[Elements.Count - 1];
+            string value = Elements[Elements.Count - 1];
             Elements.RemoveAt(Elements.Count - 1);
             return value;
         }
@@ -70,7 +70,7 @@ namespace Sample.RedisInterface
         public string? LPop()
         {
             if (Elements.Count == 0) return null;
-            var value = Elements[0];
+            string value = Elements[0];
             Elements.RemoveAt(0);
             return value;
         }
@@ -95,7 +95,7 @@ namespace Sample.RedisInterface
             
             if (start > stop) return new string[0];
             
-            var result = new List<string>();
+            List<string> result = new List<string>();
             for (int i = start; i <= stop; i++)
             {
                 result.Add(Elements[i]);

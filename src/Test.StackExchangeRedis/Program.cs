@@ -109,7 +109,7 @@ namespace Test.StackExchangeRedis
             try
             {
                 Console.WriteLine("Creating connection configuration...");
-                var configurationOptions = new ConfigurationOptions
+                ConfigurationOptions configurationOptions = new ConfigurationOptions
                 {
                     EndPoints = { $"{host}:{port}" },
                     ConnectTimeout = 15000,
@@ -120,7 +120,7 @@ namespace Test.StackExchangeRedis
                 };
                 
                 // Enable detailed logging if debug is enabled
-                var logger = new StringWriter();
+                StringWriter logger = new StringWriter();
                 if (_Logging)
                 {
                     configurationOptions.LoggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder => 
@@ -139,7 +139,7 @@ namespace Test.StackExchangeRedis
                 while (!cancellationToken.IsCancellationRequested)
                 {
                     Console.Write("Command [?/help]: ");
-                    var input = Console.ReadLine()?.Trim();
+                    string? input = Console.ReadLine()?.Trim();
                     
                     if (string.IsNullOrEmpty(input)) continue;
                     
@@ -206,25 +206,25 @@ namespace Test.StackExchangeRedis
 
         private static async Task ProcessCommandAsync(IDatabase database, string input, CancellationToken cancellationToken = default)
         {
-            var parts = ParseCommand(input);
+            string[] parts = ParseCommand(input);
             if (parts.Length == 0) return;
 
-            var command = parts[0].ToUpperInvariant();
+            string command = parts[0].ToUpperInvariant();
 
             switch (command)
             {
                 case "SET":
                     if (parts.Length >= 3)
                     {
-                        var key = parts[1];
-                        var value = string.Join(" ", parts[2..]);
+                        string key = parts[1];
+                        string value = string.Join(" ", parts[2..]);
                         // Remove quotes if present
                         if (value.StartsWith("\"") && value.EndsWith("\"") && value.Length > 1)
                         {
                             value = value[1..^1];
                         }
                         
-                        var setResult = await database.StringSetAsync(key, value).ConfigureAwait(false);
+                        bool setResult = await database.StringSetAsync(key, value).ConfigureAwait(false);
                         Console.WriteLine($"Response: {(setResult ? "OK" : "FAILED")}");
                     }
                     else
@@ -237,8 +237,8 @@ namespace Test.StackExchangeRedis
                 case "GET":
                     if (parts.Length >= 2)
                     {
-                        var key = parts[1];
-                        var value = await database.StringGetAsync(key).ConfigureAwait(false);
+                        string key = parts[1];
+                        RedisValue value = await database.StringGetAsync(key).ConfigureAwait(false);
                         if (value.HasValue)
                         {
                             Console.WriteLine($"Response: (string) \"{value}\"");
@@ -258,8 +258,8 @@ namespace Test.StackExchangeRedis
                 case "DEL":
                     if (parts.Length >= 2)
                     {
-                        var key = parts[1];
-                        var deleteResult = await database.KeyDeleteAsync(key).ConfigureAwait(false);
+                        string key = parts[1];
+                        bool deleteResult = await database.KeyDeleteAsync(key).ConfigureAwait(false);
                         Console.WriteLine($"Response: (integer) {(deleteResult ? 1 : 0)}");
                     }
                     else
@@ -272,8 +272,8 @@ namespace Test.StackExchangeRedis
                 case "EXISTS":
                     if (parts.Length >= 2)
                     {
-                        var key = parts[1];
-                        var existsResult = await database.KeyExistsAsync(key).ConfigureAwait(false);
+                        string key = parts[1];
+                        bool existsResult = await database.KeyExistsAsync(key).ConfigureAwait(false);
                         Console.WriteLine($"Response: (integer) {(existsResult ? 1 : 0)}");
                     }
                     else
@@ -284,12 +284,12 @@ namespace Test.StackExchangeRedis
                     break;
 
                 case "KEYS":
-                    var pattern = parts.Length >= 2 ? parts[1] : "*";
+                    string pattern = parts.Length >= 2 ? parts[1] : "*";
                     try
                     {
-                        var server = database.Multiplexer.GetServer(database.Multiplexer.GetEndPoints().First());
-                        var keys = server.Keys(pattern: pattern);
-                        var keyList = keys.ToArray();
+                        IServer server = database.Multiplexer.GetServer(database.Multiplexer.GetEndPoints().First());
+                        IEnumerable<RedisKey> keys = server.Keys(pattern: pattern);
+                        RedisKey[] keyList = keys.ToArray();
                         
                         if (keyList.Length == 0)
                         {
@@ -313,7 +313,7 @@ namespace Test.StackExchangeRedis
                 case "PING":
                     try
                     {
-                        var pingResult = await database.PingAsync().ConfigureAwait(false);
+                        TimeSpan pingResult = await database.PingAsync().ConfigureAwait(false);
                         Console.WriteLine($"Response: PONG ({pingResult.TotalMilliseconds:F2}ms)");
                     }
                     catch (Exception ex)
@@ -324,12 +324,12 @@ namespace Test.StackExchangeRedis
 
                 case "FLUSHDB":
                     Console.Write("Are you sure you want to delete all keys? Type 'YES' to confirm: ");
-                    var confirmation = Console.ReadLine()?.Trim();
+                    string? confirmation = Console.ReadLine()?.Trim();
                     if (confirmation == "YES")
                     {
                         try
                         {
-                            var server = database.Multiplexer.GetServer(database.Multiplexer.GetEndPoints().First());
+                            IServer server = database.Multiplexer.GetServer(database.Multiplexer.GetEndPoints().First());
                             await server.FlushDatabaseAsync().ConfigureAwait(false);
                             Console.WriteLine("Response: OK");
                         }
@@ -353,8 +353,8 @@ namespace Test.StackExchangeRedis
 
         private static string[] ParseCommand(string input)
         {
-            var parts = new List<string>();
-            var current = new System.Text.StringBuilder();
+            List<string> parts = new List<string>();
+            System.Text.StringBuilder current = new System.Text.StringBuilder();
             bool inQuotes = false;
             bool escapeNext = false;
 
@@ -406,8 +406,8 @@ namespace Test.StackExchangeRedis
 
         private static async Task RunAutomatedTestSuiteAsync(string host, int port, CancellationToken cancellationToken = default)
         {
-            var testResults = new List<TestResult>();
-            var overallStopwatch = Stopwatch.StartNew();
+            List<TestResult> testResults = new List<TestResult>();
+            Stopwatch overallStopwatch = Stopwatch.StartNew();
             
             ConnectionMultiplexer? connection = null;
             IDatabase? database = null;
@@ -435,7 +435,7 @@ namespace Test.StackExchangeRedis
                 Console.WriteLine();
 
                 // Connect to Redis server
-                var configurationOptions = new ConfigurationOptions
+                ConfigurationOptions configurationOptions = new ConfigurationOptions
                 {
                     EndPoints = { $"{host}:{port}" },
                     ConnectTimeout = 15000,
@@ -446,7 +446,7 @@ namespace Test.StackExchangeRedis
 
                 connection = await ConnectionMultiplexer.ConnectAsync(configurationOptions).ConfigureAwait(false);
                 database = connection.GetDatabase();
-                var server = connection.GetServer(connection.GetEndPoints().First());
+                IServer server = connection.GetServer(connection.GetEndPoints().First());
 
                 Console.WriteLine("✓ Connected to Redis server successfully");
                 Console.WriteLine();
@@ -505,14 +505,14 @@ namespace Test.StackExchangeRedis
             Console.WriteLine($"TEST CATEGORY: {categoryName.ToUpper()}");
             Console.WriteLine(new string('=', 60));
             
-            var stopwatch = Stopwatch.StartNew();
+            Stopwatch stopwatch = Stopwatch.StartNew();
             
             try
             {
                 await testMethod().ConfigureAwait(false);
                 stopwatch.Stop();
                 
-                var result = new TestResult(categoryName, true, null, stopwatch.Elapsed);
+                TestResult result = new TestResult(categoryName, true, null, stopwatch.Elapsed);
                 testResults.Add(result);
                 
                 Console.WriteLine($"\n✅ [PASS] {categoryName} completed successfully ({stopwatch.ElapsedMilliseconds}ms)");
@@ -521,7 +521,7 @@ namespace Test.StackExchangeRedis
             {
                 stopwatch.Stop();
                 
-                var result = new TestResult(categoryName, false, ex, stopwatch.Elapsed);
+                TestResult result = new TestResult(categoryName, false, ex, stopwatch.Elapsed);
                 testResults.Add(result);
                 
                 Console.WriteLine($"\n❌ [FAIL] {categoryName} failed: {ex.Message} ({stopwatch.ElapsedMilliseconds}ms)");
@@ -533,7 +533,7 @@ namespace Test.StackExchangeRedis
             try
             {
                 // Try to start Sample.RedisInterface server
-                var startInfo = new ProcessStartInfo
+                ProcessStartInfo startInfo = new ProcessStartInfo
                 {
                     FileName = "dotnet",
                     Arguments = $"run --project ../Sample.RedisInterface {port}",
@@ -543,7 +543,7 @@ namespace Test.StackExchangeRedis
                     CreateNoWindow = true
                 };
 
-                var process = Process.Start(startInfo);
+                Process? process = Process.Start(startInfo);
                 
                 // Give it a moment to start
                 await Task.Delay(1000);
@@ -569,7 +569,7 @@ namespace Test.StackExchangeRedis
             
             // Basic string operations
             await database.StringSetAsync("str:basic", "hello world");
-            var value = await database.StringGetAsync("str:basic");
+            RedisValue value = await database.StringGetAsync("str:basic");
             if (value != "hello world") throw new Exception("String SET/GET failed");
 
             // String with special characters
@@ -579,24 +579,24 @@ namespace Test.StackExchangeRedis
 
             // String increment/decrement
             await database.StringSetAsync("str:number", "10");
-            var increment = await database.StringIncrementAsync("str:number", 5);
+            long increment = await database.StringIncrementAsync("str:number", 5);
             if (increment != 15) throw new Exception("String increment failed");
 
-            var decrement = await database.StringDecrementAsync("str:number", 3);
+            long decrement = await database.StringDecrementAsync("str:number", 3);
             if (decrement != 12) throw new Exception("String decrement failed");
 
             // Multiple string operations
-            var keyValuePairs = new KeyValuePair<RedisKey, RedisValue>[]
+            KeyValuePair<RedisKey, RedisValue>[] keyValuePairs = new KeyValuePair<RedisKey, RedisValue>[]
             {
                 new("str:multi1", "value1"),
                 new("str:multi2", "value2"),
                 new("str:multi3", "value3")
             };
             
-            var setResult = await database.StringSetAsync(keyValuePairs);
+            bool setResult = await database.StringSetAsync(keyValuePairs);
             if (!setResult) throw new Exception("Multiple string SET failed");
 
-            var getResult = await database.StringGetAsync(new RedisKey[] { "str:multi1", "str:multi2", "str:multi3" });
+            RedisValue[] getResult = await database.StringGetAsync(new RedisKey[] { "str:multi1", "str:multi2", "str:multi3" });
             if (getResult.Length != 3 || getResult[0] != "value1") throw new Exception("Multiple string GET failed");
         }
 
@@ -611,11 +611,11 @@ namespace Test.StackExchangeRedis
             await database.HashSetAsync("hash:user", "email", "john@example.com");
             await database.HashSetAsync("hash:user", "age", "30");
 
-            var name = await database.HashGetAsync("hash:user", "name");
+            RedisValue name = await database.HashGetAsync("hash:user", "name");
             if (name != "John Doe") throw new Exception("Hash HSET/HGET failed");
 
             // Hash multiple set
-            var hashFields = new HashEntry[]
+            HashEntry[] hashFields = new HashEntry[]
             {
                 new("city", "New York"),
                 new("country", "USA"),
@@ -624,18 +624,18 @@ namespace Test.StackExchangeRedis
             
             await database.HashSetAsync("hash:user", hashFields);
             
-            var allFields = await database.HashGetAllAsync("hash:user");
+            HashEntry[] allFields = await database.HashGetAllAsync("hash:user");
             if (allFields.Length < 6) throw new Exception("Hash HMSET/HGETALL failed");
 
             // Hash exists and delete
-            var exists = await database.HashExistsAsync("hash:user", "name");
+            bool exists = await database.HashExistsAsync("hash:user", "name");
             if (!exists) throw new Exception("Hash HEXISTS failed");
 
-            var deleted = await database.HashDeleteAsync("hash:user", "age");
+            bool deleted = await database.HashDeleteAsync("hash:user", "age");
             if (!deleted) throw new Exception("Hash HDEL failed");
 
             // Hash length
-            var length = await database.HashLengthAsync("hash:user");
+            long length = await database.HashLengthAsync("hash:user");
             if (length == 0) throw new Exception("Hash HLEN failed");
         }
 
@@ -647,7 +647,7 @@ namespace Test.StackExchangeRedis
             
             // Right push operations
             await database.ListRightPushAsync("list:numbers", new RedisValue[] { "1", "2", "3" });
-            var length = await database.ListLengthAsync("list:numbers");
+            long length = await database.ListLengthAsync("list:numbers");
             if (length != 3) throw new Exception("List RPUSH failed");
 
             // Left push operations
@@ -656,18 +656,18 @@ namespace Test.StackExchangeRedis
             if (length != 4) throw new Exception("List LPUSH failed");
 
             // List range
-            var range = await database.ListRangeAsync("list:numbers", 0, -1);
+            RedisValue[] range = await database.ListRangeAsync("list:numbers", 0, -1);
             if (range.Length != 4 || range[0] != "0" || range[3] != "3") throw new Exception("List LRANGE failed");
 
             // Pop operations
-            var leftPop = await database.ListLeftPopAsync("list:numbers");
+            RedisValue leftPop = await database.ListLeftPopAsync("list:numbers");
             if (leftPop != "0") throw new Exception("List LPOP failed");
 
-            var rightPop = await database.ListRightPopAsync("list:numbers");
+            RedisValue rightPop = await database.ListRightPopAsync("list:numbers");
             if (rightPop != "3") throw new Exception("List RPOP failed");
 
             // List index and set
-            var index = await database.ListGetByIndexAsync("list:numbers", 0);
+            RedisValue index = await database.ListGetByIndexAsync("list:numbers", 0);
             if (index != "1") throw new Exception("List LINDEX failed");
 
             await database.ListSetByIndexAsync("list:numbers", 0, "10");
@@ -683,34 +683,34 @@ namespace Test.StackExchangeRedis
             
             // Add members to set
             await database.SetAddAsync("set:colors", new RedisValue[] { "red", "green", "blue" });
-            var length = await database.SetLengthAsync("set:colors");
+            long length = await database.SetLengthAsync("set:colors");
             if (length != 3) throw new Exception("Set SADD failed");
 
             // Check membership
-            var isMember = await database.SetContainsAsync("set:colors", "red");
+            bool isMember = await database.SetContainsAsync("set:colors", "red");
             if (!isMember) throw new Exception("Set SISMEMBER failed");
 
             // Get all members
-            var members = await database.SetMembersAsync("set:colors");
+            RedisValue[] members = await database.SetMembersAsync("set:colors");
             if (members.Length != 3) throw new Exception("Set SMEMBERS failed");
 
             // Remove member
-            var removed = await database.SetRemoveAsync("set:colors", "blue");
+            bool removed = await database.SetRemoveAsync("set:colors", "blue");
             if (!removed) throw new Exception("Set SREM failed");
 
             // Random member
-            var randomMember = await database.SetRandomMemberAsync("set:colors");
+            RedisValue randomMember = await database.SetRandomMemberAsync("set:colors");
             if (!randomMember.HasValue) throw new Exception("Set SRANDMEMBER failed");
 
             // Pop member
-            var poppedMember = await database.SetPopAsync("set:colors");
+            RedisValue poppedMember = await database.SetPopAsync("set:colors");
             if (!poppedMember.HasValue) throw new Exception("Set SPOP failed");
 
             // Set operations with another set
             await database.SetAddAsync("set:primary", new RedisValue[] { "red", "yellow", "blue" });
             await database.SetAddAsync("set:secondary", new RedisValue[] { "green", "orange", "purple" });
 
-            var union = await database.SetCombineAsync(SetOperation.Union, "set:primary", "set:secondary");
+            RedisValue[] union = await database.SetCombineAsync(SetOperation.Union, "set:primary", "set:secondary");
             if (union.Length != 6) throw new Exception("Set SUNION failed");
         }
 
@@ -729,31 +729,31 @@ namespace Test.StackExchangeRedis
                 new("Diana", 88)
             });
 
-            var length = await database.SortedSetLengthAsync("zset:scores");
+            long length = await database.SortedSetLengthAsync("zset:scores");
             if (length != 4) throw new Exception("Sorted Set ZADD failed");
 
             // Get score
-            var score = await database.SortedSetScoreAsync("zset:scores", "Alice");
+            double? score = await database.SortedSetScoreAsync("zset:scores", "Alice");
             if (!score.HasValue || score != 100) throw new Exception("Sorted Set ZSCORE failed");
 
             // Range by rank
-            var range = await database.SortedSetRangeByRankAsync("zset:scores", 0, -1, Order.Descending);
+            RedisValue[] range = await database.SortedSetRangeByRankAsync("zset:scores", 0, -1, Order.Descending);
             if (range.Length != 4 || range[0] != "Alice") throw new Exception("Sorted Set ZRANGE failed");
 
             // Range by score
-            var scoreRange = await database.SortedSetRangeByScoreAsync("zset:scores", 85, 95);
+            RedisValue[] scoreRange = await database.SortedSetRangeByScoreAsync("zset:scores", 85, 95);
             if (scoreRange.Length != 3) throw new Exception("Sorted Set ZRANGEBYSCORE failed");
 
             // Increment score
-            var newScore = await database.SortedSetIncrementAsync("zset:scores", "Bob", 10);
+            double newScore = await database.SortedSetIncrementAsync("zset:scores", "Bob", 10);
             if (newScore != 95) throw new Exception("Sorted Set ZINCRBY failed");
 
             // Remove member
-            var removed = await database.SortedSetRemoveAsync("zset:scores", "Charlie");
+            bool removed = await database.SortedSetRemoveAsync("zset:scores", "Charlie");
             if (!removed) throw new Exception("Sorted Set ZREM failed");
 
             // Rank
-            var rank = await database.SortedSetRankAsync("zset:scores", "Alice", Order.Descending);
+            long? rank = await database.SortedSetRankAsync("zset:scores", "Alice", Order.Descending);
             if (rank != 0) throw new Exception("Sorted Set ZRANK failed");
         }
 
@@ -765,27 +765,27 @@ namespace Test.StackExchangeRedis
             await database.HashSetAsync("key:hash", "field", "value");
 
             // Key exists
-            var exists = await database.KeyExistsAsync("key:test1");
+            bool exists = await database.KeyExistsAsync("key:test1");
             if (!exists) throw new Exception("Key EXISTS failed");
 
             // Key type
-            var type = await database.KeyTypeAsync("key:test1");
+            RedisType type = await database.KeyTypeAsync("key:test1");
             if (type != RedisType.String) throw new Exception("Key TYPE failed");
 
             type = await database.KeyTypeAsync("key:hash");
             if (type != RedisType.Hash) throw new Exception("Key TYPE for hash failed");
 
             // Delete key
-            var deleted = await database.KeyDeleteAsync("key:test1");
+            bool deleted = await database.KeyDeleteAsync("key:test1");
             if (!deleted) throw new Exception("Key DEL failed");
 
             // Multiple key delete
-            var deletedCount = await database.KeyDeleteAsync(new RedisKey[] { "key:test2", "key:hash" });
+            long deletedCount = await database.KeyDeleteAsync(new RedisKey[] { "key:test2", "key:hash" });
             if (deletedCount != 2) throw new Exception("Multiple key DEL failed");
 
             // Key rename
             await database.StringSetAsync("key:old", "value");
-            var renamed = await database.KeyRenameAsync("key:old", "key:new");
+            bool renamed = await database.KeyRenameAsync("key:old", "key:new");
             if (!renamed) throw new Exception("Key RENAME failed");
 
             exists = await database.KeyExistsAsync("key:new");
@@ -795,19 +795,19 @@ namespace Test.StackExchangeRedis
         private static async Task TestConnectionAndServer(IDatabase database, IServer server)
         {
             // Ping
-            var pingTime = await database.PingAsync();
+            TimeSpan pingTime = await database.PingAsync();
             if (pingTime.TotalMilliseconds <= 0) throw new Exception("PING failed");
 
             // Database size
-            var dbSize = await server.DatabaseSizeAsync();
+            long dbSize = await server.DatabaseSizeAsync();
             if (dbSize < 0) throw new Exception("DBSIZE failed");
 
             // Server info
-            var info = await server.InfoAsync();
+            IGrouping<string, KeyValuePair<string, string>>[] info = await server.InfoAsync();
             if (info == null || info.Length == 0) throw new Exception("INFO command failed");
 
             // Get server time
-            var serverTime = await server.TimeAsync();
+            DateTime serverTime = await server.TimeAsync();
             if (serverTime == DateTime.MinValue) throw new Exception("TIME command failed");
         }
 
@@ -816,20 +816,20 @@ namespace Test.StackExchangeRedis
             // Set key with expiration
             await database.StringSetAsync("key:expire", "temporary", TimeSpan.FromSeconds(5));
             
-            var ttl = await database.KeyTimeToLiveAsync("key:expire");
+            TimeSpan? ttl = await database.KeyTimeToLiveAsync("key:expire");
             if (!ttl.HasValue || ttl.Value.TotalSeconds <= 0 || ttl.Value.TotalSeconds > 5) 
                 throw new Exception("Key expiration SET failed");
 
             // Set expiration on existing key
             await database.StringSetAsync("key:temp", "value");
-            var expireSet = await database.KeyExpireAsync("key:temp", TimeSpan.FromSeconds(10));
+            bool expireSet = await database.KeyExpireAsync("key:temp", TimeSpan.FromSeconds(10));
             if (!expireSet) throw new Exception("Key EXPIRE failed");
 
             ttl = await database.KeyTimeToLiveAsync("key:temp");
             if (!ttl.HasValue || ttl.Value.TotalSeconds <= 0) throw new Exception("Key TTL failed");
 
             // Remove expiration
-            var persistResult = await database.KeyPersistAsync("key:temp");
+            bool persistResult = await database.KeyPersistAsync("key:temp");
             if (!persistResult) throw new Exception("Key PERSIST failed");
 
             ttl = await database.KeyTimeToLiveAsync("key:temp");
@@ -853,7 +853,7 @@ namespace Test.StackExchangeRedis
             }
 
             // Test invalid key names (very long key)
-            var longKey = new string('a', 10000);
+            string longKey = new string('a', 10000);
             try
             {
                 await database.StringSetAsync(longKey, "value");
@@ -865,23 +865,23 @@ namespace Test.StackExchangeRedis
             }
 
             // Test operations on non-existent keys
-            var nonExistentValue = await database.StringGetAsync("error:nonexistent");
+            RedisValue nonExistentValue = await database.StringGetAsync("error:nonexistent");
             if (nonExistentValue.HasValue) throw new Exception("Non-existent key should return null");
 
-            var nonExistentHash = await database.HashGetAllAsync("error:nonexistent:hash");
+            HashEntry[] nonExistentHash = await database.HashGetAllAsync("error:nonexistent:hash");
             if (nonExistentHash.Length != 0) throw new Exception("Non-existent hash should return empty");
         }
 
         private static async Task TestPerformanceAndStress(IDatabase database)
         {
-            var stopwatch = Stopwatch.StartNew();
+            Stopwatch stopwatch = Stopwatch.StartNew();
             
             // Rapid SET operations
-            var setTasks = new Task[100];
+            Task[] setTasks = new Task[100];
             for (int i = 0; i < 100; i++)
             {
-                var key = $"perf:key{i}";
-                var value = $"value{i}";
+                string key = $"perf:key{i}";
+                string value = $"value{i}";
                 setTasks[i] = database.StringSetAsync(key, value);
             }
             
@@ -893,14 +893,14 @@ namespace Test.StackExchangeRedis
 
             // Rapid GET operations
             stopwatch.Restart();
-            var getTasks = new Task<RedisValue>[100];
+            Task<RedisValue>[] getTasks = new Task<RedisValue>[100];
             for (int i = 0; i < 100; i++)
             {
-                var key = $"perf:key{i}";
+                string key = $"perf:key{i}";
                 getTasks[i] = database.StringGetAsync(key);
             }
             
-            var results = await Task.WhenAll(getTasks);
+            RedisValue[] results = await Task.WhenAll(getTasks);
             stopwatch.Stop();
             
             if (stopwatch.ElapsedMilliseconds > 5000)
@@ -910,14 +910,14 @@ namespace Test.StackExchangeRedis
                 throw new Exception("Some GET operations returned null unexpectedly");
 
             // Large value test
-            var largeValue = new string('X', 1024 * 10); // 10KB
+            string largeValue = new string('X', 1024 * 10); // 10KB
             await database.StringSetAsync("perf:large", largeValue);
             
-            var retrievedLarge = await database.StringGetAsync("perf:large");
+            RedisValue retrievedLarge = await database.StringGetAsync("perf:large");
             if (retrievedLarge != largeValue) throw new Exception("Large value storage/retrieval failed");
 
             // Cleanup performance test keys
-            var deleteKeys = new RedisKey[100];
+            RedisKey[] deleteKeys = new RedisKey[100];
             for (int i = 0; i < 100; i++)
             {
                 deleteKeys[i] = $"perf:key{i}";
@@ -931,8 +931,8 @@ namespace Test.StackExchangeRedis
             Console.WriteLine("REDIS DATA TYPE TEST SUMMARY");
             Console.WriteLine("=" + new string('=', 59));
 
-            var passedTests = testResults.Where(r => r.Passed).ToList();
-            var failedTests = testResults.Where(r => !r.Passed).ToList();
+            List<TestResult> passedTests = testResults.Where(r => r.Passed).ToList();
+            List<TestResult> failedTests = testResults.Where(r => !r.Passed).ToList();
 
             Console.WriteLine($"Total Test Categories: {testResults.Count}");
             Console.WriteLine($"[PASS] Passed: {passedTests.Count}");
@@ -948,10 +948,10 @@ namespace Test.StackExchangeRedis
             Console.WriteLine("\nDetailed Results:");
             Console.WriteLine("-" + new string('-', 58));
 
-            foreach (var result in testResults)
+            foreach (TestResult result in testResults)
             {
-                var status = result.Passed ? "[PASS]" : "[FAIL]";
-                var duration = result.Duration.TotalMilliseconds;
+                string status = result.Passed ? "[PASS]" : "[FAIL]";
+                double duration = result.Duration.TotalMilliseconds;
                 Console.WriteLine($"{status} {result.TestName} - {duration:F0}ms");
                 
                 if (!result.Passed && result.Exception != null)
