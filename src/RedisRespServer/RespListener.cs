@@ -232,7 +232,19 @@ namespace RedisResp
         /// </summary>
         public Action<SeverityEnum, string> Logger { get; set; } = null;
 
+        /// <summary>
+        /// Gets or sets the PROXY protocol v2 settings. Off by default; when enabled, a connection from a trusted
+        /// peer may start with a PROXY protocol v2 header, and the client address it carries becomes the client's
+        /// <see cref="ClientInfo.RemoteEndPoint"/>. Change it before <see cref="StartAsync"/>.
+        /// </summary>
+        public ProxyProtocolSettings ProxyProtocol
+        {
+            get { return _ProxyProtocol; }
+            set { _ProxyProtocol = value ?? new ProxyProtocolSettings(); }
+        }
+
         private int _Port = 6379;
+        private ProxyProtocolSettings _ProxyProtocol = new ProxyProtocolSettings();
         private TcpListener _TcpListener;
         private bool _IsListening;
         private readonly Dictionary<Guid, ClientInfo> _Clients = new Dictionary<Guid, ClientInfo>();
@@ -453,25 +465,9 @@ namespace RedisResp
                 try
                 {
                     TcpClient tcpClient = await _TcpListener.AcceptTcpClientAsync().ConfigureAwait(false);
-                    Guid clientGuid = Guid.NewGuid();
-                    IPEndPoint remoteEndPoint = (IPEndPoint)tcpClient.Client.RemoteEndPoint;
-                    ClientInfo clientInfo = new ClientInfo(clientGuid, tcpClient, remoteEndPoint);
 
-                    lock (_ClientsLock)
-                    {
-                        _Clients[clientGuid] = clientInfo;
-                    }
-
-                    RespInstrumentation.ConnectionAccepted();
-
-                    OnClientConnected(new ClientConnectedEventArgs
-                    {
-                        GUID = clientGuid,
-                        RemoteEndPoint = remoteEndPoint
-                    });
-
-                    // Handle client in separate task
-                    _ = Task.Run(() => HandleClientAsync(clientGuid, clientInfo, cancellationToken));
+                    // Handle client in separate task; a PROXY protocol header is read there, off the accept loop.
+                    _ = Task.Run(() => AcceptClientAsync(tcpClient, cancellationToken));
                 }
                 catch (ObjectDisposedException)
                 {
@@ -491,7 +487,63 @@ namespace RedisResp
             }
         }
 
-        private async Task HandleClientAsync(Guid clientGuid, ClientInfo clientInfo, CancellationToken cancellationToken = default)
+        private async Task AcceptClientAsync(TcpClient tcpClient, CancellationToken cancellationToken)
+        {
+            IPEndPoint remoteEndPoint = (IPEndPoint)tcpClient.Client.RemoteEndPoint;
+            ProxyProtocolHeader proxyHeader = null;
+            byte[] initialBytes = Array.Empty<byte>();
+
+            ProxyProtocolSettings proxy = _ProxyProtocol;
+            if (proxy.Enabled && proxy.IsTrusted(remoteEndPoint.Address))
+            {
+                try
+                {
+                    ProxyProtocolReadResult result = await ProxyProtocolReader.ReadAsync(tcpClient.GetStream(), proxy.HeaderTimeoutMs, cancellationToken).ConfigureAwait(false);
+                    if (result.Closed)
+                    {
+                        tcpClient.Dispose();
+                        return;
+                    }
+
+                    proxyHeader = result.Header;
+                    initialBytes = result.Remaining;
+                    if (proxyHeader != null && proxyHeader.SourceEndPoint != null) remoteEndPoint = proxyHeader.SourceEndPoint;
+                }
+                catch (Exception ex)
+                {
+                    Log(SeverityEnum.Warn, $"closing connection from {remoteEndPoint}: {ex.Message}");
+                    OnErrorOccurred(new ErrorEventArgs
+                    {
+                        Message = "Rejected PROXY protocol header from " + remoteEndPoint,
+                        Exception = ex
+                    });
+                    tcpClient.Dispose();
+                    return;
+                }
+            }
+
+            Guid clientGuid = Guid.NewGuid();
+            ClientInfo clientInfo = new ClientInfo(clientGuid, tcpClient, remoteEndPoint);
+            clientInfo.ProxyHeader = proxyHeader;
+
+            lock (_ClientsLock)
+            {
+                _Clients[clientGuid] = clientInfo;
+            }
+
+            RespInstrumentation.ConnectionAccepted();
+
+            OnClientConnected(new ClientConnectedEventArgs
+            {
+                GUID = clientGuid,
+                RemoteEndPoint = remoteEndPoint,
+                ProxyHeader = proxyHeader
+            });
+
+            await HandleClientAsync(clientGuid, clientInfo, initialBytes, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task HandleClientAsync(Guid clientGuid, ClientInfo clientInfo, byte[] initialBytes, CancellationToken cancellationToken = default)
         {
             byte[] buffer = new byte[4096];
             StringBuilder dataBuffer = new StringBuilder();
@@ -506,6 +558,20 @@ namespace RedisResp
                 using (clientInfo.TcpClient)
                 using (NetworkStream stream = clientInfo.TcpClient.GetStream())
                 {
+                    if (initialBytes != null && initialBytes.Length > 0)
+                    {
+                        // Bytes read while looking for a PROXY protocol header are the client's first data.
+                        RespInstrumentation.BytesRead(initialBytes.Length);
+                        rawByteBuffer.AddRange(initialBytes);
+                        dataBuffer.Append(Encoding.Latin1.GetString(initialBytes));
+                        bool unparseableStart = await ProcessRespData(clientGuid, dataBuffer, rawByteBuffer, cancellationToken).ConfigureAwait(false);
+                        if (unparseableStart)
+                        {
+                            parseErrorReported = true;
+                            RespInstrumentation.ParseFailed(RespTelemetry.ErrorUnknownPrefix);
+                        }
+                    }
+
                     while (clientInfo.TcpClient.Connected && _IsListening)
                     {
                         int bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false);

@@ -20,6 +20,7 @@ The motivation behind building this library is to 1) expose an interface for C# 
 - 🧵 **Multi-Client Support** - Handle multiple concurrent client connections
 - 📊 **Data Type Support** - String, Hash, List, Set, SortedSet, JSON, Stream value types
 - 🔐 **Authentication Framework** - Built-in authentication event handling
+- 🔀 **PROXY Protocol v2** - Optional: behind a TCP load balancer, see each client's real address (off by default, trusted proxies only)
 - 📈 **Built-in Observability** - OpenTelemetry-compatible metrics and traces from the library (`RedisRespServer` meter and activity source), full metrics, traces, and logs from Redish.Server, and a ready-made Prometheus, Tempo, Loki, and Grafana stack. See [TELEMETRY.md](TELEMETRY.md)
 
 ## Testing and Validation
@@ -75,6 +76,35 @@ and Dashboard Backend.
   still runs.
 
 [TELEMETRY.md](TELEMETRY.md) lists every metric, span, attribute, configuration key, dashboard, and recommended alert.
+
+## PROXY Protocol v2
+
+Behind a TCP load balancer, every connection comes from the load balancer's address. A load balancer that
+supports the [PROXY protocol](https://www.haproxy.org/download/3.0/doc/proxy-protocol.txt) can send a binary v2
+header before the client's first byte, carrying the client's real address. `RespListener` accepts that header
+when you turn it on:
+
+```csharp
+RespListener listener = new RespListener(6379);
+listener.ProxyProtocol = new ProxyProtocolSettings
+{
+    Enabled = true,                                       // off by default
+    TrustedProxies = new List<string> { "172.16.0.0/12" }, // addresses or CIDR ranges of your load balancers
+    HeaderTimeoutMs = 5000                                // time allowed to finish a header once it starts
+};
+await listener.StartAsync();
+```
+
+- The header is honoured only from a peer in `TrustedProxies`. Bytes from any other peer are never inspected,
+  so a client cannot claim another address. An empty list trusts no one.
+- A trusted peer may connect without a header (a health check, for example); its socket address is used.
+- A `PROXY` header sets `ClientInfo.RemoteEndPoint` and `ClientConnectedEventArgs.RemoteEndPoint` to the client's
+  address. The parsed header, with the destination address and any TLVs (for example a custom `0xE0` TLV), is in
+  `ClientInfo.ProxyHeader` and `ClientConnectedEventArgs.ProxyHeader`.
+- A `LOCAL` header (the load balancer's own connection) keeps the socket address.
+- A malformed header, or one that does not finish within `HeaderTimeoutMs`, closes the connection and raises
+  `ErrorOccurred` with a `ProxyProtocolException`. Version 1 (text) headers are not accepted.
+- `ProxyProtocolReader.Parse` and `ProxyProtocolReader.ReadAsync` are public, for hosts that read their own sockets.
 
 ## Core Architecture
 

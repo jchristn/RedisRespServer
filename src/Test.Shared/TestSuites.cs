@@ -39,6 +39,7 @@ namespace Test.Shared
                     RespInterfaceSuite.Build(),
                     StressSuite.Build(),
                     RespTelemetrySuite.Build(),
+                    ProxyProtocolSuite.Build(),
 
                     // Redish.Server platform - model types (unit)
                     StringValueSuite.Build(),

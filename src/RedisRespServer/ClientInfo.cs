@@ -33,6 +33,14 @@ namespace RedisResp
         public IPEndPoint RemoteEndPoint { get; set; }
 
         /// <summary>
+        /// Gets or sets the PROXY protocol header the connection started with, or null for a direct client.
+        /// When a header carried a client address, <see cref="RemoteEndPoint"/> is that address and
+        /// <see cref="ProxyProtocolHeader.DestinationEndPoint"/> is the address the client connected to on the proxy.
+        /// </summary>
+        /// <value>The PROXY protocol header, or null.</value>
+        public ProxyProtocolHeader ProxyHeader { get; set; } = null;
+
+        /// <summary>
         /// Gets or sets the timestamp when the client connected.
         /// </summary>
         /// <value>The UTC timestamp of the connection establishment.</value>

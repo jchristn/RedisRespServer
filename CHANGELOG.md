@@ -2,6 +2,23 @@
 
 Notes from current version:
 
+v0.3.0
+- PROXY protocol v2 on `RespListener`, off by default. Set `RespListener.ProxyProtocol` (`ProxyProtocolSettings`:
+  `Enabled`, `TrustedProxies` as addresses or CIDR ranges, `HeaderTimeoutMs`). A connection from a trusted peer may
+  start with a binary v2 header; a `PROXY` header's source address becomes the client's `RemoteEndPoint`, and the
+  parsed header (destination address and TLVs) is on `ClientInfo.ProxyHeader` and
+  `ClientConnectedEventArgs.ProxyHeader`. Untrusted peers are never inspected; a trusted peer without a header is a
+  direct client; a `LOCAL` header keeps the socket address; a malformed or incomplete header closes the connection
+  and raises `ErrorOccurred` with a `ProxyProtocolException`. See the README's PROXY Protocol v2 section.
+- New public types: `ProxyProtocolSettings`, `ProxyProtocolReader`, `ProxyProtocolHeader`, `ProxyProtocolTlv`,
+  `ProxyProtocolCommandEnum`, `ProxyProtocolReadResult`, `ProxyProtocolException`.
+- `ClientConnected` is now raised from the connection's own task after the optional header is read, not from the
+  accept loop. Handlers still run before the client's first message is dispatched.
+- New test suite `ProxyProtocol` (16 cases): parsing, trusted-peer matching, and listener behavior.
+
+v0.2.2
+- NuGet packaging fixes.
+
 v0.2.1
 - Dependency updates:
   - RedisRespServer: System.Text.Encoding.CodePages 10.0.11 -> 10.0.12.

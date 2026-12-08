@@ -9,7 +9,7 @@
 
 	<PropertyGroup>
 		<Title>Redis RESP Server</Title>
-		<Version>0.2.2</Version>
+		<Version>0.3.0</Version>
 		<ApplicationIcon>logo.ico</ApplicationIcon>
 		<GenerateDocumentationFile>True</GenerateDocumentationFile>
 		<DocumentationFile>RedisRespServer.xml</DocumentationFile>
