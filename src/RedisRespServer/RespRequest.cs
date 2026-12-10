@@ -1,0 +1,450 @@
+namespace RedisResp
+{
+    using System;
+
+    /// <summary>
+    /// A client request (an array of bulk strings or an inline command) as a view over the connection's receive
+    /// buffer, raised by <see cref="RespListener.RequestReceived"/> without allocating per request.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Lifetime: a request, and every span and memory it returns, is valid only until the
+    /// <see cref="RespListener.RequestsParsed"/> event of the same batch has been raised and its handlers have
+    /// returned. After that the listener reuses the receive buffer and this instance. Reading an invalidated request
+    /// throws <see cref="InvalidOperationException"/>; a reference kept until the instance is reused for a later
+    /// request sees that request instead. To keep an argument, call <see cref="ToArray"/> or <see cref="TryTakeOwned"/>.
+    /// </para>
+    /// <para>
+    /// Bulk strings of 16 KiB and more are received into their own array, which <see cref="TryTakeOwned"/> hands
+    /// over without a copy. Shorter arguments are slices of the receive buffer.
+    /// </para>
+    /// <para>This type is not thread-safe.</para>
+    /// </remarks>
+    public sealed class RespRequest
+    {
+
+        #region Public-Members
+
+        /// <summary>
+        /// Gets the number of arguments, the command first.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">Thrown when the request is no longer valid.</exception>
+        public int Count
+        {
+            get
+            {
+                EnsureValid();
+                return _Count;
+            }
+        }
+
+        /// <summary>
+        /// Gets the bytes of one argument.
+        /// </summary>
+        /// <param name="index">The argument index, 0 for the command.</param>
+        /// <returns>The argument's bytes.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
+        /// <exception cref="InvalidOperationException">Thrown when the request is no longer valid.</exception>
+        public ReadOnlySpan<byte> this[int index]
+        {
+            get
+            {
+                EnsureValid();
+                CheckIndex(index);
+                return GetMemoryUnchecked(index).Span;
+            }
+        }
+
+        /// <summary>
+        /// Gets the request's wire bytes when they are contiguous in the receive buffer, for proxies that forward
+        /// requests unchanged. Empty when an argument received into its own array split them.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">Thrown when the request is no longer valid.</exception>
+        public ReadOnlyMemory<byte> Wire
+        {
+            get
+            {
+                EnsureValid();
+                if (_WireLength < 0 || _Base == null) return ReadOnlyMemory<byte>.Empty;
+                return new ReadOnlyMemory<byte>(_Base, _BaseOffset, _WireLength);
+            }
+        }
+
+        /// <summary>
+        /// Gets the request's wire size in bytes.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">Thrown when the request is no longer valid.</exception>
+        public long Size
+        {
+            get
+            {
+                EnsureValid();
+                return _Size;
+            }
+        }
+
+        /// <summary>
+        /// Gets whether the request was an inline command.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">Thrown when the request is no longer valid.</exception>
+        public bool IsInline
+        {
+            get
+            {
+                EnsureValid();
+                return _IsInline;
+            }
+        }
+
+        /// <summary>
+        /// Gets whether the request can still be read (its batch has not ended).
+        /// </summary>
+        public bool IsValid
+        {
+            get { return _Valid; }
+        }
+
+        #endregion
+
+
+        #region Private-Members
+
+        internal const byte KindWindow = 0;
+        internal const byte KindOwned = 1;
+        internal const byte KindScratch = 2;
+
+        private int _Count = 0;
+        private int[] _Offset = new int[8];
+        private int[] _Length = new int[8];
+        private byte[] _Kind = new byte[8];
+        private byte[][] _Owned = new byte[8][];
+        private bool[] _Taken = new bool[8];
+        private byte[] _Scratch = Array.Empty<byte>();
+        private int _ScratchLength = 0;
+        private byte[] _Base = null;
+        private int _BaseOffset = 0;
+        private int _WireLength = -1;
+        private long _Size = 0;
+        private bool _IsInline = false;
+        private bool _Valid = false;
+
+        /// <summary>
+        /// Gets or sets the event data the listener raises this request with, reused with the request.
+        /// </summary>
+        internal RespRequestEventArgs RequestEventArgs { get; set; } = null;
+
+        #endregion
+
+
+        #region Constructors-and-Factories
+
+        /// <summary>
+        /// Initializes a new, empty instance. The listener creates and reuses instances; hosts read them.
+        /// </summary>
+        internal RespRequest()
+        {
+        }
+
+        #endregion
+
+
+        #region Public-Methods
+
+        /// <summary>
+        /// Gets the bytes of one argument as memory.
+        /// </summary>
+        /// <param name="index">The argument index, 0 for the command.</param>
+        /// <returns>The argument's bytes.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
+        /// <exception cref="InvalidOperationException">Thrown when the request is no longer valid.</exception>
+        public ReadOnlyMemory<byte> GetMemory(int index)
+        {
+            EnsureValid();
+            CheckIndex(index);
+            return GetMemoryUnchecked(index);
+        }
+
+        /// <summary>
+        /// Copies one argument into a new array the caller owns.
+        /// </summary>
+        /// <param name="index">The argument index, 0 for the command.</param>
+        /// <returns>A copy of the argument's bytes.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
+        /// <exception cref="InvalidOperationException">Thrown when the request is no longer valid.</exception>
+        public byte[] ToArray(int index)
+        {
+            EnsureValid();
+            CheckIndex(index);
+            ReadOnlyMemory<byte> memory = GetMemoryUnchecked(index);
+            if (memory.Length == 0) return Array.Empty<byte>();
+            byte[] copy = GC.AllocateUninitializedArray<byte>(memory.Length);
+            memory.Span.CopyTo(copy);
+            return copy;
+        }
+
+        /// <summary>
+        /// Takes an argument that was received into its own array, without a copy. Succeeds once per argument.
+        /// </summary>
+        /// <param name="index">The argument index, 0 for the command.</param>
+        /// <param name="value">The argument's array, which the caller now owns; null when the call fails.</param>
+        /// <returns>True when the argument had its own array and was not taken before.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
+        /// <exception cref="InvalidOperationException">Thrown when the request is no longer valid.</exception>
+        public bool TryTakeOwned(int index, out byte[] value)
+        {
+            EnsureValid();
+            CheckIndex(index);
+            value = null;
+            if (_Kind[index] != KindOwned || _Taken[index]) return false;
+            _Taken[index] = true;
+            value = _Owned[index];
+            return true;
+        }
+
+        #endregion
+
+
+        #region Private-Methods
+
+        /// <summary>
+        /// Gets the argument count without the validity check, for the parser.
+        /// </summary>
+        internal int ArgumentCount
+        {
+            get { return _Count; }
+        }
+
+        /// <summary>
+        /// Clears the request for reuse and marks it invalid.
+        /// </summary>
+        internal void Reset()
+        {
+            for (int i = 0; i < _Count; i++)
+            {
+                _Owned[i] = null;
+                _Taken[i] = false;
+            }
+
+            _Count = 0;
+            _ScratchLength = 0;
+            _Base = null;
+            _BaseOffset = 0;
+            _WireLength = -1;
+            _Size = 0;
+            _IsInline = false;
+            _Valid = false;
+        }
+
+        /// <summary>
+        /// Marks the request invalid: its batch ended.
+        /// </summary>
+        internal void Invalidate()
+        {
+            _Valid = false;
+        }
+
+        /// <summary>
+        /// Reserves room for the given number of arguments.
+        /// </summary>
+        /// <param name="capacity">The expected count.</param>
+        internal void EnsureCapacity(int capacity)
+        {
+            if (capacity <= _Offset.Length) return;
+            int size = _Offset.Length;
+            while (size < capacity) size *= 2;
+            Array.Resize(ref _Offset, size);
+            Array.Resize(ref _Length, size);
+            Array.Resize(ref _Kind, size);
+            Array.Resize(ref _Owned, size);
+            Array.Resize(ref _Taken, size);
+        }
+
+        /// <summary>
+        /// Adds an argument that is a slice of the parse window.
+        /// </summary>
+        /// <param name="offset">The offset from the start of the window.</param>
+        /// <param name="length">The length.</param>
+        internal void AddWindow(int offset, int length)
+        {
+            EnsureCapacity(_Count + 1);
+            _Kind[_Count] = KindWindow;
+            _Offset[_Count] = offset;
+            _Length[_Count] = length;
+            _Owned[_Count] = null;
+            _Taken[_Count] = false;
+            _Count++;
+        }
+
+        /// <summary>
+        /// Adds an argument held in its own array.
+        /// </summary>
+        /// <param name="array">The argument.</param>
+        internal void AddOwned(byte[] array)
+        {
+            EnsureCapacity(_Count + 1);
+            _Kind[_Count] = KindOwned;
+            _Offset[_Count] = 0;
+            _Length[_Count] = array.Length;
+            _Owned[_Count] = array;
+            _Taken[_Count] = false;
+            _Count++;
+        }
+
+        /// <summary>
+        /// Gets the current length of the scratch buffer, where unescaped inline arguments are written.
+        /// </summary>
+        internal int ScratchLength
+        {
+            get { return _ScratchLength; }
+        }
+
+        /// <summary>
+        /// Appends bytes to the scratch buffer.
+        /// </summary>
+        /// <param name="bytes">The bytes.</param>
+        internal void ScratchAppend(ReadOnlySpan<byte> bytes)
+        {
+            EnsureScratch(bytes.Length);
+            bytes.CopyTo(new Span<byte>(_Scratch, _ScratchLength, bytes.Length));
+            _ScratchLength += bytes.Length;
+        }
+
+        /// <summary>
+        /// Appends one byte to the scratch buffer.
+        /// </summary>
+        /// <param name="b">The byte.</param>
+        internal void ScratchAppend(byte b)
+        {
+            EnsureScratch(1);
+            _Scratch[_ScratchLength++] = b;
+        }
+
+        /// <summary>
+        /// Adds an argument held in the scratch buffer.
+        /// </summary>
+        /// <param name="start">The start in the scratch buffer.</param>
+        /// <param name="length">The length.</param>
+        internal void AddScratch(int start, int length)
+        {
+            EnsureCapacity(_Count + 1);
+            _Kind[_Count] = KindScratch;
+            _Offset[_Count] = start;
+            _Length[_Count] = length;
+            _Owned[_Count] = null;
+            _Taken[_Count] = false;
+            _Count++;
+        }
+
+        /// <summary>
+        /// Resolves an argument against a parse window, before the request is complete.
+        /// </summary>
+        /// <param name="index">The argument index.</param>
+        /// <param name="window">The window the slices refer to.</param>
+        /// <returns>The argument's bytes.</returns>
+        internal ReadOnlySpan<byte> Resolve(int index, ReadOnlySpan<byte> window)
+        {
+            switch (_Kind[index])
+            {
+                case KindOwned: return _Owned[index];
+                case KindScratch: return new ReadOnlySpan<byte>(_Scratch, _Offset[index], _Length[index]);
+                default: return window.Slice(_Offset[index], _Length[index]);
+            }
+        }
+
+        /// <summary>
+        /// Copies every argument that refers to the window or the scratch buffer into its own array, so the window can
+        /// be consumed.
+        /// </summary>
+        /// <param name="window">The window the slices refer to.</param>
+        internal void Materialize(ReadOnlySpan<byte> window)
+        {
+            for (int i = 0; i < _Count; i++)
+            {
+                if (_Kind[i] == KindOwned) continue;
+                ReadOnlySpan<byte> bytes = Resolve(i, window);
+                byte[] copy = bytes.Length == 0 ? Array.Empty<byte>() : GC.AllocateUninitializedArray<byte>(bytes.Length);
+                bytes.CopyTo(copy);
+                _Kind[i] = KindOwned;
+                _Offset[i] = 0;
+                _Owned[i] = copy;
+            }
+
+            _ScratchLength = 0;
+        }
+
+        /// <summary>
+        /// Marks the request complete and readable.
+        /// </summary>
+        /// <param name="buffer">The receive buffer the window slices refer to.</param>
+        /// <param name="offset">The offset of the window in the buffer.</param>
+        /// <param name="wireLength">The length of the contiguous wire bytes at the window start, or -1 when not contiguous.</param>
+        /// <param name="size">The request's wire size.</param>
+        /// <param name="isInline">Whether the request was an inline command.</param>
+        internal void Complete(byte[] buffer, int offset, int wireLength, long size, bool isInline)
+        {
+            _Base = buffer;
+            _BaseOffset = offset;
+            _WireLength = wireLength;
+            _Size = size;
+            _IsInline = isInline;
+            _Valid = true;
+        }
+
+        /// <summary>
+        /// Gets an argument as memory without checks, for the listener.
+        /// </summary>
+        /// <param name="index">The argument index.</param>
+        /// <returns>The argument's bytes.</returns>
+        internal ReadOnlyMemory<byte> GetMemoryUnchecked(int index)
+        {
+            switch (_Kind[index])
+            {
+                case KindOwned: return _Owned[index];
+                case KindScratch: return new ReadOnlyMemory<byte>(_Scratch, _Offset[index], _Length[index]);
+                default: return new ReadOnlyMemory<byte>(_Base, _BaseOffset + _Offset[index], _Length[index]);
+            }
+        }
+
+        /// <summary>
+        /// Gets whether an argument has its own array.
+        /// </summary>
+        /// <param name="index">The argument index.</param>
+        /// <returns>True for an owned argument.</returns>
+        internal bool IsOwned(int index)
+        {
+            return _Kind[index] == KindOwned;
+        }
+
+        /// <summary>
+        /// Gets an owned argument's array without taking it.
+        /// </summary>
+        /// <param name="index">The argument index.</param>
+        /// <returns>The array.</returns>
+        internal byte[] PeekOwned(int index)
+        {
+            return _Owned[index];
+        }
+
+        private void EnsureValid()
+        {
+            if (!_Valid) throw new InvalidOperationException("The request is no longer valid: its batch ended. Copy arguments with ToArray or TryTakeOwned to keep them.");
+        }
+
+        private void CheckIndex(int index)
+        {
+            if (index < 0 || index >= _Count) throw new ArgumentOutOfRangeException(nameof(index));
+        }
+
+        private void EnsureScratch(int extra)
+        {
+            int needed = _ScratchLength + extra;
+            if (needed <= _Scratch.Length) return;
+            int size = Math.Max(64, _Scratch.Length * 2);
+            while (size < needed) size *= 2;
+            Array.Resize(ref _Scratch, size);
+        }
+
+        #endregion
+
+    }
+}

@@ -1,6 +1,8 @@
 namespace RedisResp
 {
     using System;
+    using System.Collections.Generic;
+    using System.Text;
 
     /// <summary>
     /// Provides data for events raised when RESP data is received.
@@ -12,6 +14,9 @@ namespace RedisResp
     /// </remarks>
     public class RespDataReceivedEventArgs : EventArgs
     {
+
+        #region Public-Members
+
         /// <summary>
         /// Gets or sets the type of RESP data that was received.
         /// </summary>
@@ -23,19 +28,33 @@ namespace RedisResp
         /// </summary>
         /// <value>
         /// The parsed data value. Type varies based on DataType:
-        /// - SimpleString/Error: string
-        /// - Integer: long or string (if parsing failed)
-        /// - BulkString: string
-        /// - Array: object with Length and Data properties
+        /// - SimpleString/Error/BulkString/VerbatimString/BigNumber: string (bytes decoded as Latin-1, one character per byte)
+        /// - Integer: long
+        /// - Double: double
+        /// - Boolean: bool
+        /// - Array/Map/Set/Attribute/Push: object[] of element values (a map's keys and values alternate)
         /// - Null: null
+        /// For requests, null when <see cref="RespListenerSettings.DecodeValues"/> is false; use <see cref="Arguments"/>.
         /// </value>
         public object Value { get; set; }
 
         /// <summary>
-        /// Gets or sets the raw RESP protocol data as received.
+        /// Gets or sets the raw RESP protocol data as received, as a Latin-1 string.
         /// </summary>
-        /// <value>The unparsed raw data string including RESP protocol markers.</value>
-        public string RawData { get; set; }
+        /// <value>The unparsed raw data string including RESP protocol markers. Computed from <see cref="MessageBytes"/>
+        /// on first read when not set; null when <see cref="MessageBytes"/> is not retained.</value>
+        public string RawData
+        {
+            get
+            {
+                if (_RawData == null && MessageBytes != null) _RawData = Encoding.Latin1.GetString(MessageBytes);
+                return _RawData;
+            }
+            set
+            {
+                _RawData = value;
+            }
+        }
 
         /// <summary>
         /// Gets or sets the timestamp when the data was received.
@@ -53,14 +72,15 @@ namespace RedisResp
         /// Gets or sets the raw binary data for bulk strings.
         /// </summary>
         /// <value>The original binary data before string conversion, used to preserve binary content.</value>
-        /// <remarks>This is only populated for BulkString data types to preserve binary data integrity.</remarks>
+        /// <remarks>Populated for top-level BulkString, BlobError, and VerbatimString values. For requests use <see cref="Arguments"/>.</remarks>
         public byte[] RawBytes { get; set; }
 
         /// <summary>
         /// Gets or sets the complete unmolested message bytes as received from the network.
         /// </summary>
-        /// <value>The original binary message data including all RESP protocol markers and terminators.</value>
-        /// <remarks>Contains the complete raw message bytes for all data types, useful for protocol analysis and debugging.</remarks>
+        /// <value>The original binary message data including all RESP protocol markers and terminators, or null when
+        /// <see cref="RespListenerSettings.RetainMessageBytes"/> is false.</value>
+        /// <remarks>For an inline command, the line including its line ending.</remarks>
         public byte[] MessageBytes { get; set; }
 
         /// <summary>
@@ -72,5 +92,36 @@ namespace RedisResp
         /// RESP2 supports basic data types, while RESP3 includes enhanced data types.
         /// </remarks>
         public RespVersionEnum ProtocolVersion { get; set; } = RespVersionEnum.RESP2;
+
+        /// <summary>
+        /// Gets or sets the request's arguments as exact bytes, the command first.
+        /// </summary>
+        /// <value>
+        /// Set for every request: an inline command, or an array whose elements are all non-null bulk strings (in
+        /// <see cref="RespFramingEnum.Redis"/> framing every array is one). Otherwise null. A host may keep the arrays:
+        /// they are not copies of anything the listener reuses. Bulk strings of 16 KiB and more are the arrays they were
+        /// received into.
+        /// </value>
+        public IReadOnlyList<byte[]> Arguments { get; set; } = null;
+
+        /// <summary>
+        /// Gets or sets whether the request was an inline command (a plain-text line, as <c>telnet</c> sends).
+        /// </summary>
+        public bool IsInline { get; set; } = false;
+
+        /// <summary>
+        /// Gets or sets the message's wire size in bytes. Always set, even when <see cref="MessageBytes"/> is not retained.
+        /// </summary>
+        public long MessageSize { get; set; } = 0;
+
+        #endregion
+
+
+        #region Private-Members
+
+        private string _RawData = null;
+
+        #endregion
+
     }
 }

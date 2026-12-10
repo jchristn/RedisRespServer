@@ -138,15 +138,17 @@ Derive quantiles with `histogram_quantile` in Grafana; nothing is precomputed in
 |---|---|---|---|---|---|
 | `redisresp.listeners.active` | `redisresp_listeners_active` | UpDownCounter | `{listener}` | none | Listeners currently accepting connections. |
 | `redisresp.connections.active` | `redisresp_connections_active` | UpDownCounter | `{connection}` | none | Client connections currently open. |
-| `redisresp.connections.accepted` | `redisresp_connections_accepted_total` | Counter | `{connection}` | none | Connections accepted. |
-| `redisresp.connections.closed` | `redisresp_connections_closed_total` | Counter | `{connection}` | `close_reason` | Connections closed: `client_closed`, `client_reset`, `server_disconnect`, `server_shutdown`, `error`. |
+| `redisresp.connections.accepted` | `redisresp_connections_accepted_total` | Counter | `{connection}` | `tls` | Connections accepted (`tls` is `true` or `false`). With TLS, counted after the handshake. |
+| `redisresp.connections.closed` | `redisresp_connections_closed_total` | Counter | `{connection}` | `close_reason` | Connections closed: `client_closed`, `client_reset`, `server_disconnect`, `server_shutdown`, `error`, `protocol_error` (a malformed request, see `parse.errors`), `security_warning` (a `POST` or `Host:` command). |
 | `redisresp.connection.duration` | `redisresp_connection_duration_seconds` | Histogram | `s` | `close_reason` | Connection lifetime. |
 | `redisresp.accept.errors` | `redisresp_accept_errors_total` | Counter | `{error}` | `error_type` | Failures accepting a connection. |
 | `redisresp.network.received` | `redisresp_network_received_bytes_total` | Counter | `By` | none | Bytes read from client sockets. |
 | `redisresp.messages.received` | `redisresp_messages_received_total` | Counter | `{message}` | `resp_type`, `resp_protocol` | Complete RESP messages parsed. |
 | `redisresp.message.size` | `redisresp_message_size_bytes` | Histogram | `By` | `resp_type` | Size of each complete message. |
 | `redisresp.dispatch.duration` | `redisresp_dispatch_duration_seconds` | Histogram | `s` | `resp_type`, `outcome` | Time running subscribers for one message. `outcome`: `ok`, `error` (a subscriber threw), `unhandled` (parsed but matched no dispatch path). |
-| `redisresp.parse.errors` | `redisresp_parse_errors_total` | Counter | `{error}` | `error_type` | Input the parser cannot interpret (`unknown_prefix`), once per connection. |
+| `redisresp.parse.errors` | `redisresp_parse_errors_total` | Counter | `{error}` | `error_type` | Requests refused with a protocol error (each one closes its connection). `error_type`: `unbalanced_quotes`, `inline_too_big`, `invalid_multibulk_length`, `unauthenticated_multibulk_length`, `expected_bulk`, `invalid_bulk_length`, `unauthenticated_bulk_length`, `mbulk_count_too_big`, `bulk_count_too_big`. `POST` and `Host:` are counted by close reason `security_warning`, not here. `unknown_prefix` is no longer emitted since 0.4.0: such input is an inline command. |
+| `redisresp.requests.inline` | `redisresp_requests_inline_total` | Counter | `{request}` | none | Inline requests parsed (also counted in `redisresp.messages.received` as `Array`). |
+| `redisresp.tls.handshake.errors` | `redisresp_tls_handshake_errors_total` | Counter | `{error}` | `error_type` | TLS handshakes that failed (`failed`) or timed out (`timeout`). These connections raise no events and are not counted in `connections.accepted` or `connections.closed`. |
 | `redisresp.client.errors` | `redisresp_client_errors_total` | Counter | `{error}` | `error_type` | Unexpected errors that ended a connection loop. |
 
 `resp_type` is a `RespDataType` name (`Array`, `BulkString`, `SimpleString`, and so on) or `Unknown`.
@@ -204,7 +206,7 @@ Derive quantiles with `histogram_quantile` in Grafana; nothing is precomputed in
 
 | Span | Kind | Source | Parent | Attributes | Status |
 |---|---|---|---|---|---|
-| `resp.dispatch {RespDataType}` | Server | `RedisRespServer` | Root (one trace per message) | `resp.type`, `resp.protocol`, `resp.message.size`, `outcome`, `resp.client.id`, `client.address`, `client.port`, `error.type` | `Ok`; `Error` when a subscriber throws (exception event attached) or the message is unhandled |
+| `resp.dispatch {RespDataType}` | Server | `RedisRespServer` | Root (one trace per message) | `resp.type`, `resp.protocol`, `resp.message.size`, `outcome`, `resp.client.id`, `client.address`, `client.port`, `error.type`, `resp.inline` (true for inline requests, absent otherwise) | `Ok`; `Error` when a subscriber throws (exception event attached) or the message is unhandled |
 | `redish.command {OPERATION}` | Internal | `Redish.Server` | `resp.dispatch Array` | `db.system.name=redis`, `db.operation.name`, `redish.args.count`, `resp.client.id`, `outcome`, `redish.response.size`, `error.type` | `Ok`; `Error` on an error reply or exception |
 | `stage:execute` | Internal | `Redish.Server` | `redish.command` | none | `Error` with exception event if the command threw |
 | `stage:respond` | Internal | `Redish.Server` | `redish.command` | none | `Ok` |
@@ -233,6 +235,11 @@ trace (the Loki datasource defines a `TraceID` derived field, and the Tempo data
 Debug lines, which can contain key names and values, are not exported at the default severity.
 
 Query in Grafana: `{service_name="redish-server"}`, or add `| severity_text=~"(?i)warn.*|error"` for problems.
+
+The library logs through `RespListener.Logger`: each protocol error at Debug (`client {guid} protocol error:
+{text}`), and Redis's cross-protocol warning at Warn, at most once per 60 seconds per listener (`Possible SECURITY
+ATTACK detected. It looks like somebody is sending POST or Host: commands to Redis. ...`). TLS handshake failures
+are logged at Debug.
 
 ## Trace topology and propagation
 
@@ -319,7 +326,7 @@ groups:
 
       - alert: RedishProtocolErrors
         expr: sum(increase(redisresp_parse_errors_total[15m])) > 10
-        annotations: { summary: "Clients are sending input the RESP parser cannot interpret" }
+        annotations: { summary: "Clients are sending malformed RESP requests" }
 
       - alert: RedishAuthFailures
         expr: sum(increase(redish_auth_attempts_total{outcome="failure"}[5m])) > 20
@@ -357,7 +364,8 @@ groups:
 
 - `src/Test.Shared/Suites/RespTelemetrySuite.cs` (library) and `RedishTelemetrySuite.cs` (server) capture
   telemetry with BCL `MeterListener`/`ActivityListener` and cover:
-  - every instrument family and span, including the failure paths;
+  - every instrument family and span, including the failure paths, each protocol error kind, the
+    `protocol_error` and `security_warning` close reasons, inline requests, and the `tls` label;
   - the Radiant host: a real Prometheus scrape, a port conflict that must not crash, settings mapping, and the
     log bridge posting to a stand-in Loki endpoint while keeping Debug lines out;
   - the no-listener path.

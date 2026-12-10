@@ -98,10 +98,14 @@ namespace Test.Shared.Infrastructure
         /// <summary>
         /// Initializes a new instance of the <see cref="ListenerHarness"/> class on a free port.
         /// </summary>
-        public ListenerHarness()
+        public ListenerHarness() : this(null)
+        {
+        }
+
+        public ListenerHarness(RespListenerSettings settings)
         {
             _Port = PortAllocator.GetFreePort();
-            _Listener = new RespListener(_Port);
+            _Listener = settings == null ? new RespListener(_Port) : new RespListener(_Port, settings);
             Subscribe();
         }
 
@@ -111,7 +115,12 @@ namespace Test.Shared.Infrastructure
         /// <returns>A started harness.</returns>
         public static async Task<ListenerHarness> StartAsync()
         {
-            ListenerHarness harness = new ListenerHarness();
+            return await StartAsync(null).ConfigureAwait(false);
+        }
+
+        public static async Task<ListenerHarness> StartAsync(RespListenerSettings settings)
+        {
+            ListenerHarness harness = new ListenerHarness(settings);
             await harness._Listener.StartAsync().ConfigureAwait(false);
             return harness;
         }

@@ -27,6 +27,9 @@ namespace RedisResp
 
         #region Private-Members
 
+        private const string _True = "true";
+        private const string _False = "false";
+
         private static readonly double[] _FastSecondsBuckets = new double[]
         {
             0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5
@@ -81,6 +84,12 @@ namespace RedisResp
         private static readonly Counter<long> _ClientErrors = Meter.CreateCounter<long>(
             RespTelemetry.ClientErrors, "{error}", "Unexpected errors on a client connection loop, by error type.");
 
+        private static readonly Counter<long> _InlineRequests = Meter.CreateCounter<long>(
+            RespTelemetry.InlineRequests, "{request}", "Inline requests parsed (also counted in redisresp.messages.received as Array).");
+
+        private static readonly Counter<long> _TlsHandshakeErrors = Meter.CreateCounter<long>(
+            RespTelemetry.TlsHandshakeErrors, "{error}", "Failed TLS handshakes, by error type (timeout or failed).");
+
         #endregion
 
 
@@ -101,11 +110,11 @@ namespace RedisResp
             try { _ListenersActive.Add(-1); } catch { }
         }
 
-        internal static void ConnectionAccepted()
+        internal static void ConnectionAccepted(bool tls)
         {
             try
             {
-                _ConnectionsAccepted.Add(1);
+                _ConnectionsAccepted.Add(1, new KeyValuePair<string, object>(RespTelemetry.AttributeTls, tls ? _True : _False));
                 _ConnectionsActive.Add(1);
             }
             catch { }
@@ -143,6 +152,16 @@ namespace RedisResp
             try { _ParseErrors.Add(1, new KeyValuePair<string, object>(RespTelemetry.AttributeErrorType, errorType)); } catch { }
         }
 
+        internal static void InlineRequestParsed()
+        {
+            try { _InlineRequests.Add(1); } catch { }
+        }
+
+        internal static void TlsHandshakeFailed(string errorType)
+        {
+            try { _TlsHandshakeErrors.Add(1, new KeyValuePair<string, object>(RespTelemetry.AttributeErrorType, errorType)); } catch { }
+        }
+
         internal static Activity StartDispatch()
         {
             try
@@ -162,7 +181,8 @@ namespace RedisResp
             string respProtocol,
             int messageSize,
             string outcome,
-            Exception ex)
+            Exception ex,
+            bool inline)
         {
             try
             {
@@ -186,6 +206,7 @@ namespace RedisResp
                     activity.SetTag(RespTelemetry.AttributeRespProtocol, respProtocol);
                     activity.SetTag(RespTelemetry.AttributeMessageSize, messageSize);
                     activity.SetTag(RespTelemetry.AttributeOutcome, outcome);
+                    if (inline) activity.SetTag(RespTelemetry.AttributeInline, true);
 
                     if (ex != null)
                     {

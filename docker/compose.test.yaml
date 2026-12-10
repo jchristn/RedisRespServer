@@ -1,0 +1,18 @@
+# The pinned Redis the library's byte-exact protocol tests compare against (src/Test.Shared, RedisReference).
+#   docker compose -f docker/compose.test.yaml up -d --wait
+#   docker compose -f docker/compose.test.yaml down
+# The tests use 127.0.0.1:6391 unless REDISRESP_TEST_REDIS names another endpoint. Without it, they run against
+# the library only.
+name: redisresp-test
+
+services:
+  redis:
+    image: redis:8.12.1
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6391:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 2s
+      retries: 30

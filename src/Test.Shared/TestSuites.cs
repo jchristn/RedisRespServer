@@ -40,6 +40,15 @@ namespace Test.Shared
                     StressSuite.Build(),
                     RespTelemetrySuite.Build(),
                     ProxyProtocolSuite.Build(),
+                    RespInlineProtocolSuite.Build(),
+                    RespRequestFramingSuite.Build(),
+                    RespTypedFramingSuite.Build(),
+                    RespPipelineSuite.Build(),
+                    RespConnectionApiSuite.Build(),
+                    RespTlsSuite.Build(),
+                    RespReplyBufferSuite.Build(),
+                    RespRequestViewSuite.Build(),
+                    RespWireSuite.Build(),
 
                     // Redish.Server platform - model types (unit)
                     StringValueSuite.Build(),

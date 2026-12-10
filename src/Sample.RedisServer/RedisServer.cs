@@ -816,7 +816,7 @@ namespace Sample.RedisServer
                 if (_ClientConnections.TryGetValue(clientGuid, out TcpClient? client) && client.Connected)
                 {
                     byte[] data = System.Text.Encoding.UTF8.GetBytes(response);
-                    NetworkStream stream = client.GetStream();
+                    System.IO.Stream stream = _RespListener.RetrieveClientByGuid(clientGuid)?.Stream ?? client.GetStream();
                     await stream.WriteAsync(data, 0, data.Length, cancellationToken).ConfigureAwait(false);
                     await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
                 }
@@ -843,7 +843,7 @@ namespace Sample.RedisServer
             {
                 if (_ClientConnections.TryGetValue(clientGuid, out TcpClient? client) && client.Connected)
                 {
-                    NetworkStream stream = client.GetStream();
+                    System.IO.Stream stream = _RespListener.RetrieveClientByGuid(clientGuid)?.Stream ?? client.GetStream();
                     await stream.WriteAsync(binaryData, 0, binaryData.Length, cancellationToken).ConfigureAwait(false);
                     await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
                 }

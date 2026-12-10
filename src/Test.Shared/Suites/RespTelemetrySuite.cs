@@ -165,20 +165,85 @@ namespace Test.Shared.Suites
                     }
                 }),
 
-                Cases.Async(SuiteId, "unknown-prefix", "Input with an unknown type prefix records parse.errors{unknown_prefix} once per connection", async ct =>
+                Cases.Async(SuiteId, "protocol-error", "A malformed request records parse.errors by error type and close reason protocol_error", async ct =>
                 {
                     using (TelemetryCapture capture = new TelemetryCapture(RespTelemetry.MeterName))
                     using (ListenerHarness harness = await ListenerHarness.StartAsync())
                     using (RespRawClient client = await harness.ConnectClientAsync())
                     {
-                        await client.SendAsync("?garbage\r\n");
-                        await Task.Delay(100);
-                        await client.SendAsync("more\r\n");
+                        await client.SendAsync("*x\r\n");
 
                         Check.True(await capture.WaitUntilAsync(c => c.Sum(RespTelemetry.ParseErrors,
-                            RespTelemetry.AttributeErrorType, RespTelemetry.ErrorUnknownPrefix) >= 1, Timeout), "parse error should be recorded");
-                        await Task.Delay(100);
-                        Check.Equal(1.0, capture.Sum(RespTelemetry.ParseErrors, RespTelemetry.AttributeErrorType, RespTelemetry.ErrorUnknownPrefix), "reported once per connection");
+                            RespTelemetry.AttributeErrorType, RespTelemetry.ErrorInvalidMultibulkLength) >= 1, Timeout), "parse error should be recorded");
+                        client.Dispose();
+                        Check.True(await capture.WaitUntilAsync(c => c.Sum(RespTelemetry.ConnectionsClosed,
+                            RespTelemetry.AttributeCloseReason, RespTelemetry.CloseProtocolError) >= 1, Timeout), "close reason protocol_error should be recorded");
+                        Check.Equal(1.0, capture.Sum(RespTelemetry.ParseErrors, RespTelemetry.AttributeErrorType, RespTelemetry.ErrorInvalidMultibulkLength), "reported once");
+                        Check.Equal(0.0, capture.Sum(RespTelemetry.ParseErrors, RespTelemetry.AttributeErrorType, RespTelemetry.ErrorUnknownPrefix), "unknown_prefix is no longer emitted");
+                    }
+                }),
+
+                Cases.Async(SuiteId, "protocol-error-kinds", "Each protocol error kind records parse.errors once with its error_type", async ct =>
+                {
+                    string[][] vectors = new string[][]
+                    {
+                        new string[] { "ECHO \"abc\r\n", RespTelemetry.ErrorUnbalancedQuotes, "" },
+                        new string[] { new string('x', 70000), RespTelemetry.ErrorInlineTooBig, "" },
+                        new string[] { "*abc\r\n", RespTelemetry.ErrorInvalidMultibulkLength, "" },
+                        new string[] { "*11\r\n", RespTelemetry.ErrorUnauthenticatedMultibulkLength, "auth" },
+                        new string[] { "*1\r\nPING\r\n", RespTelemetry.ErrorExpectedBulk, "" },
+                        new string[] { "*1\r\n$abc\r\n", RespTelemetry.ErrorInvalidBulkLength, "" },
+                        new string[] { "*1\r\n$16385\r\n", RespTelemetry.ErrorUnauthenticatedBulkLength, "auth" },
+                        new string[] { "*" + new string('1', 70000), RespTelemetry.ErrorMultibulkCountTooBig, "" },
+                        new string[] { "*1\r\n" + new string('$', 70000), RespTelemetry.ErrorBulkCountTooBig, "" },
+                    };
+
+                    foreach (string[] vector in vectors)
+                    {
+                        RespListenerSettings settings = new RespListenerSettings { Framing = RespFramingEnum.Redis };
+                        if (vector[2] == "auth") settings.AuthenticationRequired = g => true;
+                        using (TelemetryCapture capture = new TelemetryCapture(RespTelemetry.MeterName))
+                        using (ListenerHarness harness = await ListenerHarness.StartAsync(settings))
+                        {
+                            using (RespRawClient client = await harness.ConnectClientAsync())
+                            {
+                                await client.SendAsync(vector[0]);
+                            Check.True(await capture.WaitUntilAsync(c => c.Sum(RespTelemetry.ParseErrors, RespTelemetry.AttributeErrorType, vector[1]) >= 1, Timeout), vector[1] + " recorded");
+                            await Task.Delay(50);
+                                Check.Equal(1.0, capture.Sum(RespTelemetry.ParseErrors), vector[1] + " recorded once and alone");
+                            }
+                        }
+                    }
+                }),
+
+                Cases.Async(SuiteId, "security-warning", "POST closes the connection with close reason security_warning and no parse error", async ct =>
+                {
+                    using (TelemetryCapture capture = new TelemetryCapture(RespTelemetry.MeterName))
+                    using (ListenerHarness harness = await ListenerHarness.StartAsync())
+                    using (RespRawClient client = await harness.ConnectClientAsync())
+                    {
+                        await client.SendAsync("POST / HTTP/1.1\r\n");
+                        await client.ReadResponseAsync(TimeSpan.FromSeconds(2));
+                        client.Dispose();
+                        Check.True(await capture.WaitUntilAsync(c => c.Sum(RespTelemetry.ConnectionsClosed,
+                            RespTelemetry.AttributeCloseReason, RespTelemetry.CloseSecurityWarning) >= 1, Timeout), "close reason security_warning should be recorded");
+                        Check.Equal(0.0, capture.Sum(RespTelemetry.ParseErrors), "POST is not a parse error");
+                    }
+                }),
+
+                Cases.Async(SuiteId, "inline-requests", "Inline requests count on requests.inline and mark their span resp.inline=true; multibulk requests do neither", async ct =>
+                {
+                    using (TelemetryCapture capture = new TelemetryCapture(RespTelemetry.MeterName, RespTelemetry.ActivitySourceName))
+                    using (ListenerHarness harness = await ListenerHarness.StartAsync())
+                    using (RespRawClient client = await harness.ConnectClientAsync())
+                    {
+                        await client.SendAsync("PING\r\n*1\r\n$4\r\nPING\r\n");
+                        Check.True(await capture.WaitUntilAsync(c => c.Count(RespTelemetry.DispatchDuration) >= 2, Timeout), "two dispatches");
+                        Check.Equal(1.0, capture.Sum(RespTelemetry.InlineRequests), "one inline request");
+                        Check.Equal(2.0, capture.Sum(RespTelemetry.MessagesReceived, RespTelemetry.AttributeRespType, "Array"), "both count as Array");
+                        List<Activity> spans = capture.FindActivities("resp.dispatch Array").ToList();
+                        Check.Equal(2, spans.Count, "two spans");
+                        Check.Equal(1, spans.Count(a => a.GetTagItem(RespTelemetry.AttributeInline) is bool b && b), "one span marked inline");
                     }
                 }),
 
@@ -208,7 +273,7 @@ namespace Test.Shared.Suites
                         HashSet<string> allowed = new HashSet<string>
                         {
                             RespTelemetry.AttributeRespType, RespTelemetry.AttributeRespProtocol, RespTelemetry.AttributeOutcome,
-                            RespTelemetry.AttributeCloseReason, RespTelemetry.AttributeErrorType
+                            RespTelemetry.AttributeCloseReason, RespTelemetry.AttributeErrorType, RespTelemetry.AttributeTls
                         };
                         foreach (CapturedMeasurement m in capture.Measurements)
                         {

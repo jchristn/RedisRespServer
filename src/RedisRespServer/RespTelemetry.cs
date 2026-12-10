@@ -186,14 +186,101 @@ namespace RedisResp
         public const string CloseError = "error";
 
         /// <summary>
+        /// Close reason: the client sent a malformed request and was answered with a protocol error.
+        /// </summary>
+        public const string CloseProtocolError = "protocol_error";
+
+        /// <summary>
+        /// Close reason: the client sent <c>POST</c> or <c>Host:</c> (cross-protocol scripting guard).
+        /// </summary>
+        public const string CloseSecurityWarning = "security_warning";
+
+        /// <summary>
         /// Parse error type: the message began with a byte that is not a RESP2 or RESP3 type prefix.
         /// </summary>
+        /// <remarks>No longer emitted since 0.4.0: such a message is an inline command.</remarks>
         public const string ErrorUnknownPrefix = "unknown_prefix";
+
+        /// <summary>
+        /// Parse error type: an inline command has unbalanced quotes.
+        /// </summary>
+        public const string ErrorUnbalancedQuotes = "unbalanced_quotes";
+
+        /// <summary>
+        /// Parse error type: more than 64 KiB without the end of an inline line.
+        /// </summary>
+        public const string ErrorInlineTooBig = "inline_too_big";
+
+        /// <summary>
+        /// Parse error type: an array count is invalid or too large.
+        /// </summary>
+        public const string ErrorInvalidMultibulkLength = "invalid_multibulk_length";
+
+        /// <summary>
+        /// Parse error type: an unauthenticated client sent an array of more than 10 elements.
+        /// </summary>
+        public const string ErrorUnauthenticatedMultibulkLength = "unauthenticated_multibulk_length";
+
+        /// <summary>
+        /// Parse error type: an array element does not start with <c>$</c>.
+        /// </summary>
+        public const string ErrorExpectedBulk = "expected_bulk";
+
+        /// <summary>
+        /// Parse error type: a bulk length is invalid, negative, or above the maximum.
+        /// </summary>
+        public const string ErrorInvalidBulkLength = "invalid_bulk_length";
+
+        /// <summary>
+        /// Parse error type: an unauthenticated client sent a bulk string longer than 16384 bytes.
+        /// </summary>
+        public const string ErrorUnauthenticatedBulkLength = "unauthenticated_bulk_length";
+
+        /// <summary>
+        /// Parse error type: more than 64 KiB without the end of an array count line.
+        /// </summary>
+        public const string ErrorMultibulkCountTooBig = "mbulk_count_too_big";
+
+        /// <summary>
+        /// Parse error type: more than 64 KiB without the end of a bulk length line.
+        /// </summary>
+        public const string ErrorBulkCountTooBig = "bulk_count_too_big";
+
+        /// <summary>
+        /// Counter: inline requests parsed (also counted in <see cref="MessagesReceived"/> as <c>Array</c>).
+        /// </summary>
+        public const string InlineRequests = "redisresp.requests.inline";
+
+        /// <summary>
+        /// Counter: failed TLS handshakes, by <see cref="AttributeErrorType"/> (<see cref="ErrorTimeout"/> or <see cref="ErrorFailed"/>).
+        /// </summary>
+        public const string TlsHandshakeErrors = "redisresp.tls.handshake.errors";
+
+        /// <summary>
+        /// Span attribute on <see cref="SpanDispatch"/>: true for an inline request (absent otherwise).
+        /// </summary>
+        public const string AttributeInline = "resp.inline";
+
+        /// <summary>
+        /// Attribute on <see cref="ConnectionsAccepted"/>: <c>true</c> for a TLS connection, <c>false</c> otherwise.
+        /// </summary>
+        public const string AttributeTls = "tls";
+
+        /// <summary>
+        /// TLS handshake error type: the client did not complete the handshake in time.
+        /// </summary>
+        public const string ErrorTimeout = "timeout";
+
+        /// <summary>
+        /// TLS handshake error type: the handshake failed.
+        /// </summary>
+        public const string ErrorFailed = "failed";
 
         /// <summary>
         /// Label value used when a RESP type or protocol could not be determined.
         /// </summary>
         public const string Unknown = "Unknown";
+
         #endregion
 
 

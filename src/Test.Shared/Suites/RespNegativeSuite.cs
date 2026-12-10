@@ -43,9 +43,18 @@ namespace Test.Shared.Suites
         {
             List<TestCaseDescriptor> cases = new List<TestCaseDescriptor>
             {
-                Cases.Async(SuiteId, "invalid-prefix-no-event", "An unknown type prefix raises no data event", async ct =>
+                Cases.Async(SuiteId, "invalid-prefix-is-inline", "A first byte that is not a RESP type prefix starts an inline command", async ct =>
                 {
-                    await AssertNoEvent("@invalid\r\n");
+                    using (ListenerHarness harness = await ListenerHarness.StartAsync())
+                    using (RespRawClient client = await harness.ConnectClientAsync())
+                    {
+                        await client.SendAsync("@invalid\r\n");
+                        RespDataReceivedEventArgs e = await harness.WaitForAsync(x => x.DataType == RespDataType.Array, EventTimeout);
+                        Check.NotNull(e, "expected an inline request");
+                        Check.True(e.IsInline, "IsInline");
+                        Check.Equal(1, e.Arguments.Count);
+                        Check.Equal("@invalid", System.Text.Encoding.Latin1.GetString(e.Arguments[0]));
+                    }
                 }),
 
                 Cases.Async(SuiteId, "malformed-integer-no-event", "A non-numeric integer body raises no data event", async ct =>
@@ -53,9 +62,17 @@ namespace Test.Shared.Suites
                     await AssertNoEvent(":notanumber\r\n");
                 }),
 
-                Cases.Async(SuiteId, "non-numeric-bulk-length-no-event", "A non-numeric bulk length raises no data event", async ct =>
+                Cases.Async(SuiteId, "non-numeric-bulk-length-no-event", "A non-numeric bulk length raises no data event, gets the protocol error, and is closed", async ct =>
                 {
-                    await AssertNoEvent("$abc\r\ndata\r\n");
+                    using (ListenerHarness harness = await ListenerHarness.StartAsync())
+                    using (RespRawClient client = await harness.ConnectClientAsync())
+                    {
+                        await client.SendAsync("$abc\r\ndata\r\n");
+                        string reply = await client.ReadResponseAsync(TimeSpan.FromSeconds(5));
+                        Check.Equal("-ERR Protocol error: invalid bulk length\r\n", reply);
+                        Check.False(await harness.WaitForCountAsync(1, NoEventWindow), "no data event");
+                        Check.True(await harness.WaitForDisconnectedEventsAsync(1, EventTimeout), "connection closed");
+                    }
                 }),
 
                 Cases.Async(SuiteId, "incomplete-bulk-buffered", "An incomplete bulk string is buffered and raises no event yet", async ct =>

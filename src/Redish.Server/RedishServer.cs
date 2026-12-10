@@ -892,7 +892,8 @@
                     await writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
                     try
                     {
-                        NetworkStream stream = client.GetStream();
+                        // ClientInfo.Stream is the TLS stream on a TLS listener, the socket stream otherwise.
+                        System.IO.Stream stream = _Resp.Listener.RetrieveClientByGuid(clientGuid)?.Stream ?? client.GetStream();
                         await stream.WriteAsync(data, 0, data.Length, cancellationToken).ConfigureAwait(false);
                         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
                         return data.Length;

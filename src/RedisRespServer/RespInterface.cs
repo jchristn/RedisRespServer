@@ -113,43 +113,43 @@ namespace RedisResp
         /// <summary>
         /// Gets or sets the functional handler for simple string messages.
         /// </summary>
-        /// <value>A function that takes RespDataReceivedEventArgs and returns a response string, or null if no handler is set.</value>
+        /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
         public Func<RespDataReceivedEventArgs, string> SimpleStringHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the functional handler for error messages.
         /// </summary>
-        /// <value>A function that takes RespDataReceivedEventArgs and returns a response string, or null if no handler is set.</value>
+        /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
         public Func<RespDataReceivedEventArgs, string> ErrorHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the functional handler for integer messages.
         /// </summary>
-        /// <value>A function that takes RespDataReceivedEventArgs and returns a response string, or null if no handler is set.</value>
+        /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
         public Func<RespDataReceivedEventArgs, string> IntegerHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the functional handler for bulk string messages.
         /// </summary>
-        /// <value>A function that takes RespDataReceivedEventArgs and returns a response string, or null if no handler is set.</value>
+        /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
         public Func<RespDataReceivedEventArgs, string> BulkStringHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the functional handler for array messages.
         /// </summary>
-        /// <value>A function that takes RespDataReceivedEventArgs and returns a response string, or null if no handler is set.</value>
+        /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
         public Func<RespDataReceivedEventArgs, string> ArrayHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the functional handler for null messages.
         /// </summary>
-        /// <value>A function that takes RespDataReceivedEventArgs and returns a response string, or null if no handler is set.</value>
+        /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
         public Func<RespDataReceivedEventArgs, string> NullHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the functional handler for all data messages.
         /// </summary>
-        /// <value>A function that takes RespDataReceivedEventArgs and returns a response string, or null if no handler is set.</value>
+        /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
         public Func<RespDataReceivedEventArgs, string> DataHandler { get; set; }
 
         /// <summary>
@@ -404,6 +404,52 @@ namespace RedisResp
         public Func<string, string, bool> Authenticate { get; set; }
 
         /// <summary>
+        /// Raised when a client sends bytes that are not a valid request; see <see cref="RespListener.ProtocolError"/>.
+        /// <see cref="RespProtocolErrorEventArgs.Handled"/> set by any subscriber (event, action, or handler) counts.
+        /// </summary>
+        public event EventHandler<RespProtocolErrorEventArgs> ProtocolError;
+
+        /// <summary>
+        /// Gets or sets an action invoked when a client sends bytes that are not a valid request.
+        /// </summary>
+        public Action<RespProtocolErrorEventArgs> ProtocolErrorAction { get; set; }
+
+        /// <summary>
+        /// Gets or sets an event handler invoked when a client sends bytes that are not a valid request.
+        /// </summary>
+        public EventHandler<RespProtocolErrorEventArgs> ProtocolErrorEventHandler { get; set; }
+
+        /// <summary>
+        /// Raised at the end of each batch of messages parsed from one read; see <see cref="RespListener.RequestsParsed"/>.
+        /// </summary>
+        public event EventHandler<RespRequestsParsedEventArgs> RequestsParsed;
+
+        /// <summary>
+        /// Gets or sets an action invoked at the end of each batch of messages parsed from one read.
+        /// </summary>
+        public Action<RespRequestsParsedEventArgs> RequestsParsedAction { get; set; }
+
+        /// <summary>
+        /// Gets or sets an event handler invoked at the end of each batch of messages parsed from one read.
+        /// </summary>
+        public EventHandler<RespRequestsParsedEventArgs> RequestsParsedEventHandler { get; set; }
+
+        /// <summary>
+        /// Raised for every client request with a view over the receive buffer; see <see cref="RespListener.RequestReceived"/>.
+        /// </summary>
+        public event EventHandler<RespRequestEventArgs> RequestReceived;
+
+        /// <summary>
+        /// Gets or sets an action invoked for every client request with a view over the receive buffer.
+        /// </summary>
+        public Action<RespRequestEventArgs> RequestReceivedAction { get; set; }
+
+        /// <summary>
+        /// Gets or sets an event handler invoked for every client request with a view over the receive buffer.
+        /// </summary>
+        public EventHandler<RespRequestEventArgs> RequestReceivedEventHandler { get; set; }
+
+        /// <summary>
         /// Gets the underlying RespListener instance.
         /// </summary>
         /// <value>The RespListener instance used for RESP protocol handling.</value>
@@ -452,6 +498,9 @@ namespace RedisResp
             _listener.ClientConnected += OnClientConnected;
             _listener.ClientDisconnected += OnClientDisconnected;
             _listener.ErrorOccurred += OnErrorOccurred;
+            _listener.ProtocolError += OnProtocolError;
+            _listener.RequestsParsed += OnRequestsParsed;
+            _listener.RequestReceived += OnRequestReceived;
         }
 
         #endregion
@@ -488,6 +537,9 @@ namespace RedisResp
                 _listener.ClientConnected -= OnClientConnected;
                 _listener.ClientDisconnected -= OnClientDisconnected;
                 _listener.ErrorOccurred -= OnErrorOccurred;
+                _listener.ProtocolError -= OnProtocolError;
+                _listener.RequestsParsed -= OnRequestsParsed;
+                _listener.RequestReceived -= OnRequestReceived;
                 
                 _listener.Dispose();
             }
@@ -615,6 +667,42 @@ namespace RedisResp
             ErrorOccurred?.Invoke(this, e);
             ErrorAction?.Invoke(e);
             ServerErrorEventHandler?.Invoke(this, e);
+        }
+
+        /// <summary>
+        /// Handles protocol errors from the underlying RespListener.
+        /// </summary>
+        /// <param name="sender">The event sender.</param>
+        /// <param name="e">The event data for the error.</param>
+        private void OnProtocolError(object sender, RespProtocolErrorEventArgs e)
+        {
+            ProtocolError?.Invoke(this, e);
+            ProtocolErrorAction?.Invoke(e);
+            ProtocolErrorEventHandler?.Invoke(this, e);
+        }
+
+        /// <summary>
+        /// Handles the end of a batch from the underlying RespListener.
+        /// </summary>
+        /// <param name="sender">The event sender.</param>
+        /// <param name="e">The event data for the batch.</param>
+        private void OnRequestsParsed(object sender, RespRequestsParsedEventArgs e)
+        {
+            RequestsParsed?.Invoke(this, e);
+            RequestsParsedAction?.Invoke(e);
+            RequestsParsedEventHandler?.Invoke(this, e);
+        }
+
+        /// <summary>
+        /// Handles requests from the underlying RespListener.
+        /// </summary>
+        /// <param name="sender">The event sender.</param>
+        /// <param name="e">The event data containing the request.</param>
+        private void OnRequestReceived(object sender, RespRequestEventArgs e)
+        {
+            RequestReceived?.Invoke(this, e);
+            RequestReceivedAction?.Invoke(e);
+            RequestReceivedEventHandler?.Invoke(this, e);
         }
 
         /// <summary>

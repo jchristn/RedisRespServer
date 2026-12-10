@@ -2,6 +2,99 @@
 
 Notes from current version:
 
+v0.4.0
+Production plumbing: the parser, the read loop, and the connection API were rewritten so a production server can
+run on the library (PepperX will move back onto it). Public API changes are additive; behavior changes are listed
+under "Behavior changes".
+
+- Parser: incremental and linear-time over bytes. Earlier versions decoded the receive buffer to a string and
+  re-parsed from the start on every read, which was roughly cubic in the request size. Measured on loopback,
+  Release, one write per request, from the write to `ArrayReceived`:
+
+  | Request | 0.3.0 | 0.4.0 |
+  |---|---|---|
+  | 10,000 arguments (129 KB) | 1,132 ms | 0.3 ms |
+  | 100,000 arguments (1.4 MB) in one write | not measured | 7.0 ms (best of three) |
+  | 100,000 arguments in 1,000-byte writes | not measured | 6.4 ms |
+  | 100,000 inline `PING`s in one write | stalled (inline unsupported) | 7.1 ms |
+  | One 64 MiB bulk argument | not measured | 64.0 MiB allocated in the process |
+
+  The 0.3.0 numbers were measured on 0.2.2, which has the same parser. 0.3.0 took 20 ms for 1,000 arguments and 9,279 ms for 20,000 (each doubling multiplied the time by about 8).
+  In 0.4.0, 10 times the arguments takes about 14 times as long (10,000 vs 100,000), within noise of linear.
+
+- Arguments as bytes: `RespDataReceivedEventArgs.Arguments` (`IReadOnlyList<byte[]>`) holds every request's exact
+  argument bytes, `IsInline` marks inline commands, and `MessageSize` is the wire size. A bulk string of 16 KiB or
+  more is received into an array of its declared length (straight from the socket when nothing else is
+  buffered) and handed out with no further copy.
+- Request framing: `RespListenerSettings` (new constructor `RespListener(int port, RespListenerSettings)`) and
+  `RespFramingEnum`. `Framing = Redis` frames requests exactly as Redis 8.12.1 does: a multibulk of bulk strings,
+  or an inline command. The default, `Typed`, keeps typed events for every RESP2 and RESP3 value.
+- Inline commands: a request that does not start with a RESP type prefix (`Typed`) or with `*` (`Redis`) is an
+  inline command, parsed with Redis's rules (quotes, escapes, LF or CRLF, blank lines ignored, a NUL byte before
+  the line end keeps the line incomplete) and raised as `ArrayReceived`. Before, it stalled the connection
+  forever.
+- Protocol errors: malformed requests get Redis's exact `-ERR Protocol error: ...` reply after the replies to the
+  earlier requests, and the connection is closed. New `ProtocolError` event (on `RespListener` and
+  `RespInterface`, with `RespProtocolErrorEventArgs` and `RespProtocolErrorEnum`): a host that queues replies sets
+  `Handled`, sends `Reply` in order, and calls `DisconnectClientByGuid`; otherwise the listener closes the
+  connection within `ProtocolErrorCloseTimeout` (default 30 s). Unhandled, the listener writes the reply and closes
+  once the client closes or within one second.
+- `POST` and `Host:` close the connection with no reply, as Redis does (`CloseOnCrossProtocolCommands`, default
+  true); Redis's warning is logged at most once a minute per listener.
+- Limits: `MaxBulkLength` (default 512 MiB, as Redis's `proto-max-bulk-len`), `MaxBulkLengthProvider`,
+  `MaxMultibulkLength`, and `AuthenticationRequired` (Redis's unauthenticated limits: 10 elements, 16 KiB bulk
+  strings). All are read on every header, so they can change at runtime. `ValidateBulkTerminator` (default false)
+  checks the CRLF after bulk payloads, which Redis does not.
+- Zero-copy requests: `RequestReceived` (with `RespRequestEventArgs`) is raised before `ArrayReceived` with a pooled
+  `RespRequest` that reads arguments in place in the receive buffer (`Count`, indexer, `GetMemory`, `ToArray`,
+  `TryTakeOwned`, `Wire`, `Size`, `IsInline`, `IsValid`). It is valid until `RequestsParsed` for its batch; reading
+  it later throws `InvalidOperationException`. A host that subscribes only to `RequestReceived` causes no library
+  allocation per request (measured: 0 bytes per `PING` round trip and per pipelined `GET`/`SET`).
+  `DecodeValues` and `RetainMessageBytes` (both default true) turn off `Value` strings and `MessageBytes`.
+- Batch end: `RequestsParsed` (with `RespRequestsParsedEventArgs`: `Count`, `Bytes`) is raised after the last
+  message parsed from one read, so a host can flush its replies once per batch.
+- `RespRequestReader`: the same incremental parser, public, for hosts that read their own sockets.
+- `RespReplyBuffer`: builds replies in a pooled buffer (`AppendSimpleString`, `AppendError`, `AppendInteger`,
+  `AppendBulk`, `AppendNullBulk`, `AppendArrayHeader`, `AppendRaw`, `FlushAsync`) and writes bulk replies of 64
+  KiB or more straight from the caller's array (`WriteBulkAsync`).
+- TLS: `RespListenerSettings.Tls` (`RespTlsSettings`: `Enabled`, `Certificate`, `HandshakeTimeoutMs`,
+  `ClientCertificateRequired`, `ClientCertificateValidation`, `EnabledProtocols`). The handshake runs after the
+  PROXY header and before `ClientConnected`. `ClientInfo.IsTls` and `RemoteCertificate`. `StartAsync` throws
+  `InvalidOperationException` for a missing certificate or one without a private key.
+- Connection API: `ClientInfo.Stream` (the TLS stream or the socket stream: write replies here),
+  `ClientInfo.LocalEndPoint` (the PROXY destination when a header was sent), `ClientInfo.Closed` (a task),
+  `ClientInfo.Metadata`; `RetrieveClients(predicate)`, `DisconnectClientByGuid(guid, reason)`,
+  `DisconnectClients(predicate, reason)`, and `DisconnectClientAsync(guid, finalReply, flushTimeout, reason)`.
+- Socket handling: `ListenAddress` (default `IPAddress.Any`; `IPv6Any` accepts IPv4 too), `ListenBacklog` (512),
+  `NoDelay` (true). Pooled receive buffers that grow only when a message needs it and shrink back to 16 KiB when
+  drained. Waiting reads and writes allocate nothing.
+- `RespInterface`: `ProtocolError`, `RequestsParsed`, and `RequestReceived` with their `...Action` and
+  `...EventHandler` forms. The documentation of the `Func<..., string>` handlers now says their return value is
+  ignored (it always was).
+- Telemetry: `redisresp.parse.errors` counts each protocol error kind (`unbalanced_quotes`, `inline_too_big`,
+  `invalid_multibulk_length`, `unauthenticated_multibulk_length`, `expected_bulk`, `invalid_bulk_length`,
+  `unauthenticated_bulk_length`, `mbulk_count_too_big`, `bulk_count_too_big`); close reasons `protocol_error` and
+  `security_warning`; new counters `redisresp.requests.inline` and `redisresp.tls.handshake.errors`; a `tls` label
+  on `redisresp.connections.accepted`; `resp.inline` on the `resp.dispatch` span. `RespTelemetry.ErrorUnknownPrefix`
+  is kept but no longer emitted. The `RedishProtocolErrors` alert text in TELEMETRY.md is updated.
+- Behavior changes:
+  - Input starting with an unknown type prefix is an inline command, not a stall.
+  - Malformed requests are answered and closed instead of stalling the connection.
+  - `DataReceived` is now raised, once per dispatched message after its typed event. It was declared but never
+    raised; a host that subscribed to both `DataReceived` and a typed event now receives both.
+  - `ClientDisconnected` is raised exactly once per connection (it could be raised twice on a server-side
+    disconnect), never under the listener's lock. `Stop` waits up to 5 seconds for connections to close.
+  - The `TcpListener` is created in `StartAsync`, so settings can change between construction and start.
+  - RESP3 null (`_\r\n`) is parsed (`NullReceived`), and doubles parse with the invariant culture, including
+    `inf`, `-inf`, and `nan`.
+- Redish.Server and the samples write replies to `ClientInfo.Stream`.
+- Tests: 359 cases (from 274). New suites: `RespInlineProtocol` (RRS-INL-01 to 15, each vector checked byte for
+  byte against `redis:8.12.1` from `docker/compose.test.yaml` when it is reachable, then against the library),
+  `RespRequestFraming` (RRS-INL-16 to 25, every split point), `RespTypedFraming` (RRS-TYP-01 to 06),
+  `RespPipeline` (batches, a 10,000-deep pipeline, RRS-PERF-01 to 05), `RespConnectionApi`, `RespTls`
+  (including StackExchange.Redis over TLS), `RespReplyBuffer`, `RespRequestView` (allocation budgets), and
+  `RespWire` (reader ports from PepperX). `REDISRESP_TEST_SUITES` runs selected suites.
+
 v0.3.0
 - PROXY protocol v2 on `RespListener`, off by default. Set `RespListener.ProxyProtocol` (`ProxyProtocolSettings`:
   `Enabled`, `TrustedProxies` as addresses or CIDR ranges, `HeaderTimeoutMs`). A connection from a trusted peer may

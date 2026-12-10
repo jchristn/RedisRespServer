@@ -44,9 +44,21 @@ This is a .NET 8.0 solution implementing a Redis RESP (Redis Serialization Proto
 ### Core Components
 
 **RedisRespServer project** - Main library containing:
-- `RespListener.cs` - TCP server that parses RESP protocol messages and raises events for different data types
-- `RespDataType.cs` - Enum defining RESP data types (SimpleString, Error, Integer, BulkString, Array, Null)  
-- `EventArgs.cs` - Event argument classes for all RESP events and client connection events
+- `RespListener.cs` - TCP server: accept loop, PROXY header, TLS handshake, client registry and connection API,
+  and dispatch of parsed messages to events (typed events, `RequestReceived`, `RequestsParsed`, `ProtocolError`)
+- `RespConnectionHandler.cs` (internal) - one connection's read loop: pooled receive buffer, direct receive into
+  large bulk strings, batches, the 64 KiB line limit, and protocol error replies and closes
+- `RespFrameParser.cs` (internal) - the incremental byte parser for both framings (`RespFramingEnum`): inline
+  commands with Redis's sdssplitargs rules, multibulk requests into pooled `RespRequest` views, and typed RESP2/RESP3
+  values. `RespWire.cs` holds Redis's integer parsing, error texts, and constants. `RespRequestReader.cs` is its
+  public copy-out wrapper
+- `RespListenerSettings.cs` / `RespTlsSettings.cs` - framing, limits, socket, and TLS settings (validated in setters)
+- `RespReplyBuffer.cs` - pooled reply builder for hosts
+- `RespDataType.cs` and the `...EventArgs.cs` files - data types and event arguments (one type per file)
+
+The framing rules are normative in `../BUG_FROM_PEPPERX.md` (Redis 8.12.1 behavior). When changing the parser, run
+the `RespInlineProtocol` suite with the pinned Redis up (`docker compose -f ../docker/compose.test.yaml up -d --wait`)
+so each vector is checked against Redis too.
 
 **Touchstone test projects** - Runner-agnostic test infrastructure:
 - `Test.Shared` - The single source of truth. Defines every test case as a Touchstone `TestSuiteDescriptor`/`TestCaseDescriptor` (no test-framework dependency). Covers the RedisRespServer library (RESP2/RESP3 parsing, negative/malformed input, listener lifecycle, client connections, RespInterface, stress) and the Redish.Server platform (model types, storage engine, and end-to-end command dispatch against an in-process server).
@@ -78,7 +90,10 @@ The server parses and handles all standard RESP data types:
 
 - Default listening port is 6379 (Redis standard); integration tests bind to OS-assigned ephemeral ports to avoid collisions
 - Server uses event handlers for different RESP message types - subscribe to specific events based on needs
-- The project has nullable reference types enabled, generating warnings for uninitialized properties
+- Nullable reference types are disabled in the library and tests
+- `Test.Automated` honours `REDISRESP_TEST_SUITES` (comma-separated suite ids) to run selected suites
+- Timing and allocation limits in tests apply in Release builds only (`#if DEBUG`); run `dotnet run -c Release --project Test.Automated` before a release
+- Test.Shared sees the library's internals (`InternalsVisibleTo`), for example `ClientInfo.ReceiveBufferBytes`
 - The Touchstone console runner (`Test.Automated`) provides tabular output with per-test timing and a pass/fail summary
 
 ## Telemetry

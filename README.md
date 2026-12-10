@@ -13,7 +13,10 @@ The motivation behind building this library is to 1) expose an interface for C# 
 
 ## Features
 
-- 🚀 **RESP Protocol Support** - RESP2 and RESP3 protocol parsing
+- 🚀 **RESP Protocol Support** - RESP2 and RESP3 protocol parsing, linear-time and incremental, with arguments as bytes
+- 🧭 **Redis Request Framing** - Redis request framing, inline commands, and Redis's protocol errors, byte for byte as Redis 8.12.1
+- 🔒 **TLS** - Optional TLS on the listener, with client certificates
+- 📦 **Zero-Copy Requests** - Pooled request views, batch-end events, and a pooled reply buffer: no library allocation per request
 - 🔧 **Event-Driven Architecture** - Subscribe to specific RESP data types (arrays, bulk strings, etc.)
 - 🏗️ **Modular Design** - Build custom Redis servers with `RespListener` and `RespInterface`
 - ⚡ **Async/Await Support** - Non-blocking TCP server with proper async patterns
@@ -25,7 +28,7 @@ The motivation behind building this library is to 1) expose an interface for C# 
 
 ## Testing and Validation
 
-This library and the Redish.Server project specifically have been tested with the [redis-cli](), [StackExchange.Redis](), and [Redis Insight]().  Basic functionality and interoperability have been tested.  Please file an issue if you encounter any incompatibilities.
+This library and the Redish.Server project specifically have been tested with [redis-cli](https://redis.io/docs/latest/develop/tools/cli/), [redis-benchmark](https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/benchmarks/) (including `PING_INLINE`), [StackExchange.Redis](https://github.com/StackExchange/StackExchange.Redis), [Redis Insight](https://redis.io/insight/), `telnet`, and `nc`.  The request framing is checked byte for byte against Redis 8.12.1 in the test suite.  Please file an issue if you encounter any incompatibilities.
 
 ## Quick Start
 
@@ -111,16 +114,16 @@ await listener.StartAsync();
 The library has three main components:
 
 ### 1. RespListener (Low-level TCP + Protocol Parser)
-- TCP server listening on configurable port
-- Parses RESP2/RESP3 protocol messages
-- Raises events for each RESP data type
-- Handles client connections and disconnections
+- TCP server listening on a configurable address and port, with optional TLS and PROXY protocol v2
+- Parses RESP2/RESP3 messages and inline commands incrementally, in linear time
+- Raises events for each RESP data type, for each request (`RequestReceived`), and per batch (`RequestsParsed`)
+- Handles client connections, disconnections, and protocol errors
 
 ### 2. RespInterface (High-level API)
 - Wraps RespListener with additional functionality
 - Provides both event handlers and functional handlers
 - Includes authentication support
-- Manages client responses
+- The `Func<..., string>` handlers' return values are ignored: write replies to `ClientInfo.Stream`
 
 ### 3. Storage Layer (Application-specific)
 - You implement your own storage logic
@@ -134,15 +137,16 @@ The library has three main components:
 ```csharp
 using RedisResp;
 
-var listener = new RespListener(6379);
+RespListener listener = new RespListener(6379, new RespListenerSettings { Framing = RespFramingEnum.Redis });
 
-// Handle array commands (like SET key value)
-listener.ArrayReceived += (sender, e) => {
-    if (e.Value is object[] args && args.Length >= 2)
+// Handle commands (multibulk or inline, like SET key value)
+listener.ArrayReceived += (sender, e) =>
+{
+    if (e.Arguments != null && e.Arguments.Count >= 1)
     {
-        string command = args[0].ToString().ToUpper();
+        string command = Encoding.ASCII.GetString(e.Arguments[0]).ToUpperInvariant();
         Console.WriteLine($"Received command: {command}");
-        // Implement your command handling here
+        // Implement your command handling here; see "Sending Responses to Clients"
     }
 };
 
@@ -160,16 +164,17 @@ Console.ReadKey();
 ```csharp
 using RedisResp;
 
-var listener = new RespListener(6379);
-var respInterface = new RespInterface(listener);
+RespListener listener = new RespListener(6379);
+RespInterface respInterface = new RespInterface(listener);
 
 // Traditional event-driven approach
 respInterface.ArrayReceived += HandleRedisCommand;
 
-// Or functional approach  
-respInterface.ArrayHandler = (e) => {
-    // Handle command and return response string
-    return "+OK\r\n";
+// Or functional approach. The returned string is ignored: write replies to ClientInfo.Stream.
+respInterface.ArrayHandler = (e) =>
+{
+    HandleRedisCommand(respInterface, e);
+    return null;
 };
 
 await respInterface.StartAsync();
@@ -209,6 +214,14 @@ private async void HandleRedisCommand(object sender, RespDataReceivedEventArgs e
     await SendResponseAsync(e.ClientGUID, response);
 }
 
+private async Task SendResponseAsync(Guid clientGuid, string response)
+{
+    ClientInfo client = _listener.RetrieveClientByGuid(clientGuid);
+    if (client == null) return;
+    byte[] data = Encoding.UTF8.GetBytes(response);
+    await client.Stream.WriteAsync(data, 0, data.Length);   // the TLS stream on a TLS listener
+}
+
 private string HandleGet(string key)
 {
     if (_storage.TryGetValue(key, out var value) && !value.IsExpired && value is StringValue stringVal)
@@ -222,22 +235,6 @@ private string HandleSet(string key, string value)
 {
     _storage[key] = new StringValue(value);
     return "+OK\r\n";
-}
-```
-
-### Sending Responses to Clients
-
-The Sample.RedisInterface shows how to send responses by writing directly to the client's NetworkStream:
-
-```csharp
-private async Task SendResponseAsync(Guid clientGuid, string response)
-{
-    if (_clientConnections.TryGetValue(clientGuid, out var client) && client.Connected)
-    {
-        var stream = client.GetStream();
-        var data = Encoding.UTF8.GetBytes(response);
-        await stream.WriteAsync(data, 0, data.Length);
-    }
 }
 ```
 
@@ -292,6 +289,233 @@ The `RespListener` can parse and raise events for:
 - **Sets** (`~2\r\n+a\r\n+b\r\n`) - `SetReceived` event
 - **Attributes** (`|1\r\n+attr\r\n+val\r\n`) - `AttributeReceived` event
 - **Push** (`>2\r\n+pubsub\r\n+message\r\n`) - `PushReceived` event
+
+## Request Framing and Inline Commands
+
+`RespListenerSettings` configures how requests are read. Pass it to the constructor:
+
+```csharp
+RespListenerSettings settings = new RespListenerSettings
+{
+    Framing = RespFramingEnum.Redis,   // frame requests exactly as Redis 8 does
+    MaxBulkLength = 64 * 1024 * 1024   // refuse bulk strings above 64 MiB (default 512 MiB, as Redis)
+};
+RespListener listener = new RespListener(6379, settings);
+await listener.StartAsync();
+```
+
+There are two framing modes:
+
+- **`Typed`** (the default): every RESP2 and RESP3 value raises its typed event, as in earlier versions. A
+  connection that starts a message with a byte that is not a RESP type prefix sends an inline command.
+- **`Redis`**: requests are framed as Redis frames them: a multibulk (`*`) of bulk strings, or an inline command.
+  Use it for a server that clients talk to.
+
+**Inline commands** (what `telnet`, `nc`, and `redis-benchmark -t ping_inline` send, such as `PING\r\n` or
+`SET k "a b"\n`) are parsed with Redis 8.12.1's rules: arguments are split on whitespace; double quotes take
+`\n`, `\r`, `\t`, `\b`, `\a`, `\\`, `\"`, and `\xHH` escapes; single quotes take only `\'`; a line ends at LF
+with an optional CR before it; empty lines are ignored. An inline command raises `ArrayReceived` like a multibulk
+request, with `IsInline = true`.
+
+Every request also carries its arguments as exact bytes:
+
+```csharp
+listener.ArrayReceived += (sender, e) =>
+{
+    if (e.Arguments == null) return;                  // a typed array that is not all bulk strings
+    string command = Encoding.ASCII.GetString(e.Arguments[0]);
+    byte[] value = e.Arguments.Count > 2 ? e.Arguments[2] : null;   // binary-safe
+};
+```
+
+`Arguments` is set for requests (a multibulk of bulk strings, or an inline command), and null for other typed
+arrays. `Value` still holds strings (Latin-1, one character per byte) unless `DecodeValues` is false.
+`DataReceived` is raised once for every dispatched message, after its typed event.
+
+## Protocol Errors
+
+A malformed request gets Redis's exact error reply after the replies to every earlier request, and the
+connection is closed. Nothing the client sent after the bad bytes is read.
+
+| Input | Reply |
+|---|---|
+| Unbalanced quotes in an inline command | `-ERR Protocol error: unbalanced quotes in request` |
+| An inline line over 64 KiB | `-ERR Protocol error: too big inline request` |
+| A multibulk count that is not a number, or above `MaxMultibulkLength` | `-ERR Protocol error: invalid multibulk length` |
+| A multibulk element that is not a bulk string | `-ERR Protocol error: expected '$', got 'X'` |
+| A bulk length that is not a number, is negative, or is above `MaxBulkLength` | `-ERR Protocol error: invalid bulk length` |
+| A count or length line over 64 KiB | `-ERR Protocol error: too big mbulk count string` / `too big bulk count string` |
+| Before authentication: more than 10 elements, or a bulk over 16 KiB | `-ERR Protocol error: unauthenticated multibulk length` / `unauthenticated bulk length` |
+
+Every protocol error raises `ProtocolError` (on `RespListener` and `RespInterface`). If no subscriber sets
+`Handled`, the listener writes `e.Reply` and closes the connection. A host that answers requests asynchronously
+(for example from a queue) must set `Handled` and send the reply itself, after its replies to the earlier
+requests, or the error could overtake them:
+
+```csharp
+listener.ProtocolError += (sender, e) =>
+{
+    e.Handled = true;
+    Guid client = e.ClientGUID;
+    byte[] reply = e.Reply;
+    outbound.Enqueue(client, async stream =>
+    {
+        await stream.WriteAsync(reply);              // after the replies already queued for this client
+        listener.DisconnectClientByGuid(client);
+    });
+};
+```
+
+If a host that set `Handled` does not close the connection within `ProtocolErrorCloseTimeout` (default 30
+seconds), the listener closes it and logs a warning.
+
+**`POST` and `Host:`**: a request whose command is `POST` or `Host:` (any case) closes the connection with no
+reply, as Redis does to stop cross-protocol attacks from web browsers. `ProtocolError` is raised with
+`Kind = SecurityWarning`, and Redis's warning is logged at most once a minute per listener. Set
+`CloseOnCrossProtocolCommands = false` to dispatch them instead.
+
+### Limits
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `MaxBulkLength` | 536,870,912 (512 MiB) | Largest bulk string accepted. Read on every header, so it can change at runtime. |
+| `MaxBulkLengthProvider` | null | A function that returns the limit, for a host that follows its own configuration (Redis's `proto-max-bulk-len`). |
+| `MaxMultibulkLength` | 2,147,483,647 | Most elements in one request. |
+| `AuthenticationRequired` | null | `Func<Guid, bool>`: when it returns true for a connection, the unauthenticated limits apply (10 elements, 16 KiB bulk strings). |
+| `ValidateBulkTerminator` | false | Require CRLF after every bulk payload. Redis skips those two bytes without checking them. |
+| `DecodeValues` | true | Build `Value` strings for requests. Turn off when you read `Arguments` or `RequestReceived` only. |
+| `RetainMessageBytes` | true | Keep `MessageBytes`, the wire bytes of each message. |
+| `ListenAddress` | `IPAddress.Any` | The address to bind. `IPAddress.IPv6Any` accepts IPv4 too. |
+| `ListenBacklog` | 512 | Pending connections the operating system queues. |
+| `NoDelay` | true | Set `TCP_NODELAY` on accepted connections. |
+
+A bulk string of 16 KiB or more is received into an array of its declared length, straight from the socket
+when nothing else is buffered, and handed to `Arguments` without another copy. Parsing is linear in the request
+size: 100,000 arguments parse in about 7 ms.
+
+## Sending Responses to Clients
+
+Write bytes to `ClientInfo.Stream`: it is the `SslStream` on a TLS listener and the socket's stream otherwise.
+Do not encode binary values as strings. `RespReplyBuffer` builds replies in a pooled buffer; flush it once per
+batch from `RequestsParsed`, which is raised after the last message parsed from one read:
+
+```csharp
+ConcurrentDictionary<Guid, RespReplyBuffer> buffers = new ConcurrentDictionary<Guid, RespReplyBuffer>();
+
+listener.ArrayReceived += (sender, e) =>
+{
+    RespReplyBuffer buffer = buffers.GetOrAdd(e.ClientGUID, _ => new RespReplyBuffer());
+    string command = Encoding.ASCII.GetString(e.Arguments[0]).ToUpperInvariant();
+    if (command == "PING") buffer.AppendSimpleString("PONG");
+    else if (command == "ECHO" && e.Arguments.Count == 2) buffer.AppendBulk(e.Arguments[1]);
+    else buffer.AppendError("ERR unknown command '" + command + "'");
+};
+
+listener.RequestsParsed += (sender, e) =>
+{
+    if (buffers.TryGetValue(e.ClientGUID, out RespReplyBuffer buffer) && buffer.Length > 0)
+        buffer.FlushAsync(e.Client.Stream).AsTask().GetAwaiter().GetResult();   // one write per batch
+};
+
+listener.ClientDisconnected += (sender, e) =>
+{
+    if (buffers.TryRemove(e.GUID, out RespReplyBuffer buffer)) buffer.Dispose();
+};
+```
+
+`WriteBulkAsync(stream, value)` writes a bulk reply of 64 KiB or more straight from your array, with no copy
+into the buffer. The array must not change until the returned task completes.
+
+### Requests without copies
+
+`RequestReceived` is raised for every request before `ArrayReceived`, with a `RespRequest` that reads the
+arguments where they lie in the receive buffer:
+
+```csharp
+listener.RequestReceived += (sender, e) =>
+{
+    RespRequest request = e.Request;
+    ReadOnlySpan<byte> command = request[0];
+    if (request.Count == 3 && command.SequenceEqual("SET"u8))
+    {
+        string key = Encoding.UTF8.GetString(request[1]);
+        byte[] value = request.TryTakeOwned(2, out byte[] owned) ? owned : request.ToArray(2);
+        store[key] = value;
+    }
+};
+```
+
+A `RespRequest` is valid until `RequestsParsed` for its batch; reading it later throws
+`InvalidOperationException`. `TryTakeOwned` hands over an argument that was received into its own array (bulk
+strings of 16 KiB or more) without copying. With only `RequestReceived` subscribed (no `ArrayReceived` or
+`DataReceived`), the library allocates nothing per request. `RespRequestReader` is the same parser for hosts
+that read their own sockets.
+
+## TLS
+
+```csharp
+RespListenerSettings settings = new RespListenerSettings();
+settings.Tls.Enabled = true;
+settings.Tls.Certificate = new X509Certificate2("server.pfx", "password");
+settings.Tls.HandshakeTimeoutMs = 10000;            // default
+RespListener listener = new RespListener(6380, settings);
+await listener.StartAsync();                         // throws if the certificate is missing or has no private key
+```
+
+- The handshake runs before `ClientConnected`. A connection whose handshake fails or times out raises no
+  events; it is counted in `redisresp.tls.handshake.errors`.
+- A PROXY v2 header, when enabled, comes before the handshake.
+- `ClientCertificateRequired` and `ClientCertificateValidation` turn on client certificates;
+  `ClientInfo.RemoteCertificate` holds the client's. `ClientInfo.IsTls` says whether a connection uses TLS.
+- `EnabledProtocols` defaults to `SslProtocols.None`, which lets the operating system choose.
+
+## Managing Connections
+
+- `RetrieveClients()` and `RetrieveClients(predicate)` return a snapshot of the connections.
+- `ClientInfo.Metadata` is a per-connection dictionary for the host (a tenant, a user name).
+- `DisconnectClients(predicate, reason)` closes every matching connection and returns the count, for example
+  `listener.DisconnectClients(c => Equals(c.Metadata["tenant"], "a"), "revoked")`.
+- `DisconnectClientAsync(guid, finalReply, flushTimeout)` sends a last reply (such as `-ERR revoked\r\n`) and
+  then closes the connection.
+- `ClientInfo.Closed` is a task that completes when the connection is closed, by either side or by `Stop`.
+- `ClientInfo.LocalEndPoint` is the address the client connected to (the PROXY header's destination when one
+  was sent).
+- `ClientDisconnected` is raised exactly once per connection, never under the listener's lock, and `Stop` waits
+  for every connection to close.
+
+## Client Compatibility
+
+Notes from testing real clients against servers built on this library:
+
+- **redis-benchmark** opens 50 connections by default (`-c`), so do not cap connections below that. It takes its
+  password from `-a` and its user from `--user`, not from `REDISCLI_AUTH`. At start it sends
+  `CONFIG GET save` and `CONFIG GET appendonly` and prints a `WARNING` line when the reply lacks them; answer
+  both. `-t ping_inline` sends inline commands.
+- **redis-py** and **ioredis** send `AUTH <user> <password>` when a user name is configured, and redis-py with
+  `protocol=3` sends `HELLO 3`. A server that authenticates should accept `AUTH <password>`,
+  `AUTH <user> <password>`, and `HELLO 3 AUTH <user> <password>`, and treat the user `default` as no user.
+- Clients probe the server when they connect (`HELLO`, `CLIENT SETNAME`, `CLIENT SETINFO lib-name` and
+  `lib-ver`, `COMMAND`, `COMMAND DOCS`, `CONFIG GET`, `INFO`). Answer with real values or Redis's exact errors.
+- **StackExchange.Redis** subscribes to `__Booksleeve_MasterChanged` on a second connection when it connects,
+  unless `configChannel=` is set empty; a server without `SUBSCRIBE` makes it wait out its connect timeout. It
+  sends `SELECT <db>` after any command it does not know, which undoes a custom command that changes
+  per-connection state; clients opt out with `CommandMap.Create(new HashSet<string> { "SELECT" }, false)`.
+
+## Host Tuning for Large Values
+
+In .NET, arrays of 85,000 bytes or more go on the large object heap, and allocating there drives gen2
+collections. A host that stores values received as arrays should consider raising the threshold in its
+project file:
+
+```xml
+<ItemGroup>
+  <RuntimeHostConfigurationOption Include="System.GC.LOHThreshold" Value="1114112" />
+</ItemGroup>
+```
+
+It can be overridden with `DOTNET_GCLOHThreshold`. In PepperX's benchmarks, 1,114,112 bytes (1.0625 MiB, which
+keeps a 1 MiB value and its array header below it) took 1 MiB `GET`s from 1.55x to 1.92x of Redis's throughput and
+p99 latency from 42 ms to 14 ms, for about 0.8 GB more working set under that load.
 
 ## RedisValue Types
 
@@ -357,6 +581,25 @@ cd Test.StackExchangeRedis
 dotnet run
 ```
 
+Inline commands work too:
+
+```bash
+printf 'PING\r\nECHO "hello world"\r\n' | nc 127.0.0.1 6379
+redis-benchmark -h 127.0.0.1 -p 6379 -t ping_inline,ping_mbulk,set,get -q
+```
+
+### The library's test suite
+
+```bash
+docker compose -f docker/compose.test.yaml up -d --wait   # optional: redis:8.12.1 on 127.0.0.1:6391
+cd src
+dotnet run --project Test.Automated                       # or: dotnet test Test.Xunit / Test.Nunit
+```
+
+The request framing vectors run against the pinned Redis first, when it is reachable (set `REDISRESP_TEST_REDIS`
+to use another endpoint), and then against the library. Set `REDISRESP_TEST_SUITES` to a comma-separated list of
+suite ids to run only those. Time and allocation limits apply to Release builds.
+
 ## Build Requirements
 
 - .NET 8.0 SDK
@@ -375,7 +618,7 @@ src/
 ├── Test.Shared/              # Touchstone test suites (run by Test.Automated, Test.Xunit, Test.Nunit)
 └── Test.StackExchangeRedis/  # Compatibility tests
 dashboard/                    # Web dashboard (React) and its Node.js backend
-docker/                       # compose.yaml (Redish + observability stack), Prometheus, Tempo, Grafana provisioning
+docker/                       # compose.yaml (Redish + observability stack), compose.test.yaml (pinned Redis for tests), Prometheus, Tempo, Grafana provisioning
 assets/grafana/               # Grafana dashboard JSON
 ```
 

@@ -9,25 +9,29 @@
 
 	<PropertyGroup>
 		<Title>Redis RESP Server</Title>
-		<Version>0.3.0</Version>
+		<Version>0.4.0</Version>
 		<ApplicationIcon>logo.ico</ApplicationIcon>
 		<GenerateDocumentationFile>True</GenerateDocumentationFile>
 		<DocumentationFile>RedisRespServer.xml</DocumentationFile>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<Authors>Joel Christner</Authors>
-		<Description>TCP server providing basic parsing of Redis RESP messages.</Description>
+		<Description>TCP server for building Redis-compatible servers: RESP2/RESP3 and inline request parsing byte for byte as Redis, protocol errors, TLS, PROXY protocol v2, and OpenTelemetry-compatible telemetry.</Description>
 		<Copyright>(c)2026 Joel Christner</Copyright>
 		<PackageProjectUrl>https://github.com/jchristn/RedisRespServer</PackageProjectUrl>
 		<PackageIcon>logo.png</PackageIcon>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
 		<RepositoryUrl>https://github.com/jchristn/RedisRespServer</RepositoryUrl>
 		<RepositoryType>git</RepositoryType>
-		<PackageTags>redis resp key value store ram caching cache opentelemetry telemetry metrics tracing</PackageTags>
-		<PackageReleaseNotes>Dependency updates (System.Text.Encoding.CodePages 10.0.12). See CHANGELOG.md.</PackageReleaseNotes>
+		<PackageTags>redis resp resp3 server protocol key value store ram caching cache tls proxy-protocol opentelemetry telemetry metrics tracing</PackageTags>
+		<PackageReleaseNotes>Linear-time incremental parser with arguments as bytes; Redis request framing, inline commands, and Redis protocol errors with a ProtocolError event; limits; RequestReceived (zero-copy pooled request view) and RequestsParsed (batch end); RespReplyBuffer; TLS; connection management API and lifecycle fixes. See CHANGELOG.md.</PackageReleaseNotes>
 		<PackageLicenseFile>LICENSE.md</PackageLicenseFile>
 		<IncludeSymbols>True</IncludeSymbols>
 		<SymbolPackageFormat>snupkg</SymbolPackageFormat>
 	</PropertyGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="Test.Shared" />
+	</ItemGroup>
 
 	<ItemGroup>
 		<Content Include="logo.ico" />

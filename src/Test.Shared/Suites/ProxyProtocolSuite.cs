@@ -311,7 +311,7 @@ namespace Test.Shared.Suites
         /// <summary>
         /// Encodes a PROXY protocol v2 header for a TCP connection.
         /// </summary>
-        private static byte[] Header(int command, IPEndPoint source, IPEndPoint destination, params ProxyProtocolTlv[] tlvs)
+        internal static byte[] Header(int command, IPEndPoint source, IPEndPoint destination, params ProxyProtocolTlv[] tlvs)
         {
             bool v6 = source.AddressFamily == AddressFamily.InterNetworkV6;
             List<byte> body = new List<byte>();
