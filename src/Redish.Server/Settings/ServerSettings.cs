@@ -64,6 +64,25 @@ namespace Redish.Server.Settings
         }
 
         /// <summary>
+        /// TLS settings for the RESP listener (off by default). Never null; assigning null restores the defaults.
+        /// </summary>
+        public TlsSettings Tls
+        {
+            get => _Tls;
+            set => _Tls = value ?? new TlsSettings();
+        }
+
+        /// <summary>
+        /// Gets or sets the largest bulk string a client may send, in bytes (Redis's <c>proto-max-bulk-len</c>).
+        /// </summary>
+        /// <value>Default 536870912 (512 MiB), as Redis.</value>
+        public long MaxBulkLength
+        {
+            get => _MaxBulkLength;
+            set => _MaxBulkLength = (value < 1 || value > int.MaxValue ? throw new ArgumentOutOfRangeException(nameof(MaxBulkLength)) : value);
+        }
+
+        /// <summary>
         /// Gets or sets the Redis compatibility version to report in INFO commands.
         /// </summary>
         /// <value>The Redis version string (default: "7.0.0").</value>
@@ -102,6 +121,8 @@ namespace Redish.Server.Settings
         private LoggingSettings _Logging = new LoggingSettings();
         private StorageSettings _Storage = new StorageSettings();
         private TelemetrySettings _Telemetry = new TelemetrySettings();
+        private TlsSettings _Tls = new TlsSettings();
+        private long _MaxBulkLength = 536870912;
         private int _Port = 6379;
 
         /// <summary>

@@ -65,6 +65,7 @@ namespace Test.Shared
                     // Redish.Server platform - end-to-end command dispatch (integration)
                     ServerCommandSuite.Build(),
                     ServerCommandExtendedSuite.Build(),
+                    RedishProtocolSuite.Build(),
 
                     // Redish.Server platform - telemetry (metrics, spans, sweep job, Radiant host)
                     RedishTelemetrySuite.Build(),

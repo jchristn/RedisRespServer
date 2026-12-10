@@ -399,7 +399,7 @@
     {
       "type": "timeseries",
       "title": "p95 by stage",
-      "description": "execute = running the command against storage; respond = writing the reply to the socket.",
+      "description": "execute = running the command against storage; respond = encoding the reply (replies are written to the socket once per batch of pipelined requests).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

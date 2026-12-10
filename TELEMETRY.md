@@ -160,10 +160,10 @@ Derive quantiles with `histogram_quantile` in Grafana; nothing is precomputed in
 |---|---|---|---|---|---|
 | `redish.commands` | `redish_commands_total` | Counter | `{command}` | `db_operation_name`, `outcome` | Commands processed. `outcome`: `ok`, `error` (error reply), `exception` (handler threw), `unknown_command`. |
 | `redish.command.duration` | `redish_command_duration_seconds` | Histogram | `s` | `db_operation_name`, `outcome` | End-to-end command latency (execute plus respond). |
-| `redish.command.stage.duration` | `redish_command_stage_duration_seconds` | Histogram | `s` | `redish_stage`, `db_operation_name` | Per-stage latency: `execute` (against storage), `respond` (socket write). |
+| `redish.command.stage.duration` | `redish_command_stage_duration_seconds` | Histogram | `s` | `redish_stage`, `db_operation_name` | Per-stage latency: `execute` (against storage), `respond` (encoding the reply into the connection's reply buffer; replies to a batch of pipelined requests are written to the socket together once the batch is parsed). |
 | `redish.command.errors` | `redish_command_errors_total` | Counter | `{error}` | `db_operation_name`, `error_type` | Failed commands. `error_type`: reply code (`ERR`, `WRONGTYPE`, `WRONGPASS`, `NOAUTH`, `NOPERM`, `OTHER`, ...) or exception type name. |
 | `redish.response.size` | `redish_response_size_bytes` | Histogram | `By` | `db_operation_name` | Reply size. |
-| `redish.response.errors` | `redish_response_errors_total` | Counter | `{error}` | `error_type` | Replies not delivered: `client_gone` or a socket exception type. |
+| `redish.response.errors` | `redish_response_errors_total` | Counter | `{error}` | `error_type` | Replies not delivered: the exception type of a failed socket write (one per failed batch). `client_gone` is no longer emitted. |
 | `redish.keyspace.lookups` | `redish_keyspace_lookups_total` | Counter | `{lookup}` | `db_operation_name`, `result` | `GET`, `HGET`, `JSON.GET`, `ZSCORE` lookups; `result` is `hit` or `miss`. |
 | `redish.auth.attempts` | `redish_auth_attempts_total` | Counter | `{attempt}` | `outcome` | `success`, `failure`, `not_required`, `invalid_arguments`. |
 | `redish.clients` | `redish_clients` | Gauge | `{client}` | `resp_protocol` | Tracked clients by negotiated protocol. |
@@ -274,9 +274,9 @@ Worked example. The Overview error ratio rises. **Failures by kind** shows `comm
 **Commands → Errors by command and type** names the command. Overview's **Recent error traces** opens one
 failing `redish.command` span, where `error.type` and the parent `resp.dispatch` span give the client address.
 
-Measured on a development machine: a `GET` takes about 1 to 2.5 ms end to end, and most of that time is in
-`stage:respond`. `SendStringResponse` deliberately waits 1 ms after every reply, which is the floor visible in
-**p95 by stage**.
+Redish executes each request on its connection's read loop and writes the replies to a batch of pipelined requests in
+one socket write, so `stage:respond` measures only encoding the reply; time spent writing to a slow client is not
+part of a command's latency (a failed write shows in **Undelivered replies**).
 
 ## Recommended alerts
 

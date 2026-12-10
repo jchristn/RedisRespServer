@@ -5,8 +5,9 @@
     using System.Collections.Generic;
     using System.Diagnostics;
     using System.Linq;
-    using System.Net.Sockets;
     using System.Runtime.InteropServices;
+    using System.Security.Cryptography.X509Certificates;
+    using System.Text;
     using System.Threading;
     using System.Threading.Tasks;
     using RedisResp;
@@ -61,9 +62,8 @@
         private readonly ServerSettings _Settings;
         private readonly RespInterface _Resp;
         private readonly StorageBase _Storage;
-        private readonly ConcurrentDictionary<Guid, TcpClient> _Clients = new();
         private readonly ConcurrentDictionary<Guid, ClientInfo> _ClientInfos = new();
-        private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _ClientWriteLocks = new();
+        private readonly ConcurrentDictionary<Guid, RespReplyBuffer> _ReplyBuffers = new();
         private readonly DateTime _StartUtc = DateTime.UtcNow;
         private long _NextClientId = 1;
         private LoggingModule? _Logging;
@@ -79,7 +79,6 @@
         private ConnectionHandler _ConnectionHandler;
         private ServerHandler _ServerHandler;
         private ServerInfoHandler _ServerInfoHandler;
-        private InlineCommandHandler _InlineCommandHandler;
         private readonly ServerTelemetrySource _TelemetrySource;
 
         /// <summary>
@@ -100,7 +99,7 @@
             Port = _Settings.Port;
             
             _Storage = CreateStorage(_Settings.Storage);
-            RespListener listener = new RespListener(_Settings.Port);
+            RespListener listener = new RespListener(_Settings.Port, CreateListenerSettings(_Settings));
             _Resp = new RespInterface(listener);
 
             // Expose state to the observable gauges (keys, clients, build and config facts)
@@ -125,11 +124,13 @@
             _ConnectionHandler = new ConnectionHandler(_Logging, _Resp, _ClientInfos, _Settings);
             _ServerHandler = new ServerHandler(_Logging, _Settings);
             _ServerInfoHandler = new ServerInfoHandler(_Logging, _Settings, Port, _StartUtc, () => KeyCount, () => _NextClientId);
-            _InlineCommandHandler = new InlineCommandHandler(_Logging, this);
 
-            // Subscribe to events using traditional event handlers
+            // Requests (multibulk or inline) are executed in order on the connection's read loop. Each reply is
+            // appended to the connection's reply buffer, and the buffer is written once per batch of requests read
+            // together (RequestsParsed), so pipelined replies keep their order and share one write.
             _Resp.ArrayReceived += OnArrayReceived;
-            _Resp.BulkStringReceived += OnBulkStringReceived;
+            _Resp.RequestsParsed += OnRequestsParsed;
+            _Resp.ProtocolError += OnProtocolError;
             _Resp.ClientConnected += OnClientConnected;
             _Resp.ClientDisconnected += OnClientDisconnected;
             _Resp.ErrorOccurred += OnErrorOccurred;
@@ -178,8 +179,6 @@
             _Logging.Info(_Header + "Shutting down Redis Interface Server...");
 
             _Resp.Listener.Stop();
-            _Clients.Clear();
-            _ClientWriteLocks.Clear();
             _Logging.Info(_Header + "Redis Interface Server stopped.");
         }
 
@@ -296,54 +295,47 @@
             _Storage?.Dispose();
         }
 
-        private async void OnArrayReceived(object? sender, RespDataReceivedEventArgs e)
+        private void OnArrayReceived(object? sender, RespDataReceivedEventArgs e)
         {
             try
             {
-                if (e.Value is not object[] arrayData || arrayData.Length == 0) return;
+                IReadOnlyList<byte[]>? arguments = e.Arguments;
+                if (arguments == null || arguments.Count == 0) return;
+                if (!_ReplyBuffers.TryGetValue(e.ClientGUID, out RespReplyBuffer? buffer)) return;
 
-                // Convert array elements to strings and process as Redis command
-                List<string> commandArgs = new List<string>();
-                List<object?> rawElements = new List<object?>(); // Preserve raw data for binary commands
-                
-                foreach (object element in arrayData)
-                {
-                    rawElements.Add(element);
-                    if (element != null)
-                    {
-                        commandArgs.Add(element.ToString()!);
-                    }
-                }
+                // Latin-1 maps each byte to one char, so values round-trip byte for byte (replies are encoded the same way).
+                string[] commandArgs = new string[arguments.Count];
+                for (int i = 0; i < arguments.Count; i++) commandArgs[i] = Encoding.Latin1.GetString(arguments[i]);
 
-                if (commandArgs.Count > 0)
-                {
-                    Log($"received array command: {string.Join(" ", commandArgs)}");
-                    if (_EnableDebugLogging)
-                    {
-                        LogDebug($"OnArrayReceived: e.RawBytes = {(e.RawBytes == null ? "null" : $"byte[{e.RawBytes.Length}]")}");
-                    }
-                    await HandleRedisCommand(commandArgs.ToArray(), e.ClientGUID, rawElements?.Cast<object>().ToArray(), e.RawBytes, CancellationToken.None).ConfigureAwait(false);
-                }
+                if (_EnableDebugLogging) LogDebug($"received {(e.IsInline ? "inline" : "multibulk")} command: {string.Join(" ", commandArgs)}");
+                HandleRedisCommand(commandArgs, e.ClientGUID, buffer);
             }
             catch (Exception ex)
             {
-                Log($"error handling array command:{Environment.NewLine}{ex.ToString()}", true);
+                Log($"error handling command:{Environment.NewLine}{ex.ToString()}", true);
             }
         }
 
-        private async void OnBulkStringReceived(object? sender, RespDataReceivedEventArgs e)
+        private void OnRequestsParsed(object? sender, RespRequestsParsedEventArgs e)
         {
+            if (!_ReplyBuffers.TryGetValue(e.ClientGUID, out RespReplyBuffer? buffer) || buffer.Length == 0) return;
             try
             {
-                if (e.Value is not string command) return;
-
-                Log($"received bulk string command: {command}");
-                await _InlineCommandHandler.HandleSimpleCommand(command, CancellationToken.None).ConfigureAwait(false);
+                buffer.FlushAsync(e.Client.Stream).AsTask().GetAwaiter().GetResult();
             }
             catch (Exception ex)
             {
-                Log($"error handling bulk string command:{Environment.NewLine}{ex.ToString()}", true);
+                buffer.Clear();
+                RedishInstrumentation.ResponseFailed(ex.GetType().Name);
+                _Logging.Debug(_Header + $"error sending replies to client {e.ClientGUID}: {ex.Message}");
             }
+        }
+
+        private void OnProtocolError(object? sender, RespProtocolErrorEventArgs e)
+        {
+            // Not handled here: the library sends Redis's error reply after the replies to the earlier requests (they
+            // were flushed on RequestsParsed) and closes the connection.
+            _Logging.Debug(_Header + $"client {e.ClientGUID} protocol error: {e.Kind} {e.Message}");
         }
 
         private void OnClientConnected(object? sender, ClientConnectedEventArgs e)
@@ -352,11 +344,11 @@
             
             // Retrieve and store client connection for response sending
             RedisResp.ClientInfo? clientInfo = _Resp.Listener.RetrieveClientByGuid(e.GUID);
-            if (clientInfo?.TcpClient != null)
+            if (clientInfo != null)
             {
-                _ClientWriteLocks.TryAdd(e.GUID, new SemaphoreSlim(1, 1));
-                _Clients[e.GUID] = clientInfo.TcpClient;
-                
+                _ReplyBuffers.TryAdd(e.GUID, new RespReplyBuffer());
+
+
                 // Create client info entry
                 int clientId = (int)System.Threading.Interlocked.Increment(ref _NextClientId);
                 _ClientInfos[e.GUID] = new ClientInfo
@@ -379,9 +371,8 @@
                 _Logging.Debug(_Header + $"client disconnected: {e.GUID} - {e.Reason}");
             }
             
-            _Clients.TryRemove(e.GUID, out _);
             _ClientInfos.TryRemove(e.GUID, out _);
-            _ClientWriteLocks.TryRemove(e.GUID, out _);
+            if (_ReplyBuffers.TryRemove(e.GUID, out RespReplyBuffer? buffer)) buffer.Dispose();
         }
 
         private void OnErrorOccurred(object? sender, ErrorEventArgs e)
@@ -395,12 +386,7 @@
             }
         }
 
-        private async Task HandleRedisCommand(
-            string[] commandArgs, 
-            Guid clientGuid, 
-            object[]? rawElements = null, 
-            byte[]? arrayRawBytes = null,
-            CancellationToken cancellationToken = default)
+        private void HandleRedisCommand(string[] commandArgs, Guid clientGuid, RespReplyBuffer replies)
         {
             if (commandArgs.Length == 0) return;
 
@@ -813,8 +799,8 @@
                 stageStart = Stopwatch.GetTimestamp();
                 stageActivity = RedishInstrumentation.StartStage(RedishTelemetry.StageRespond);
                 responseBytes = binaryResponse != null
-                    ? await SendBinaryResponse(clientGuid, binaryResponse, cancellationToken).ConfigureAwait(false)
-                    : await SendStringResponse(clientGuid, response, cancellationToken).ConfigureAwait(false);
+                    ? AppendReply(replies, binaryResponse)
+                    : AppendReply(replies, response);
                 RedishInstrumentation.StageCompleted(stageActivity, RedishTelemetry.StageRespond, operation, stageStart, null);
 
                 errorType = RedishInstrumentation.ErrorReplyCode(response);
@@ -831,7 +817,7 @@
                 failure = ex;
 
                 _Logging.Warn(_Header + $"error processing command{Environment.NewLine}{ex.ToString()}");
-                responseBytes = await SendStringResponse(clientGuid, "-ERR internal server error\r\n", cancellationToken).ConfigureAwait(false);
+                responseBytes = AppendReply(replies, "-ERR internal server error\r\n");
             }
             finally
             {
@@ -839,12 +825,19 @@
             }
         }
 
-        private Task<int> SendStringResponse(
-            Guid clientGuid, 
-            string response,
-            CancellationToken cancellationToken = default)
+        private static int AppendReply(RespReplyBuffer replies, string response)
         {
-            return WriteResponse(clientGuid, System.Text.Encoding.UTF8.GetBytes(response), "response", cancellationToken);
+            // Replies are built as strings whose chars are bytes (values were decoded as Latin-1, and bulk lengths
+            // count chars), so they are encoded back as Latin-1.
+            byte[] bytes = Encoding.Latin1.GetBytes(response);
+            replies.AppendRaw(bytes);
+            return bytes.Length;
+        }
+
+        private static int AppendReply(RespReplyBuffer replies, byte[] response)
+        {
+            replies.AppendRaw(response);
+            return response.Length;
         }
 
         private RespVersionEnum GetClientRespVersion(Guid clientGuid)
@@ -866,60 +859,26 @@
             return RespFormatter.FormatNull(GetClientRespVersion(clientGuid));
         }
 
-        private Task<int> SendBinaryResponse(
-            Guid clientGuid, 
-            byte[] binaryData,
-            CancellationToken cancellationToken = default)
+        private static RespListenerSettings CreateListenerSettings(ServerSettings settings)
         {
-            return WriteResponse(clientGuid, binaryData, "binary response", cancellationToken);
-        }
+            RespListenerSettings listenerSettings = new RespListenerSettings
+            {
+                Framing = RespFramingEnum.Redis,
+                MaxBulkLength = settings.MaxBulkLength,
+                DecodeValues = false,          // commands are read from Arguments
+                RetainMessageBytes = false
+            };
 
-        private async Task<int> WriteResponse(
-            Guid clientGuid,
-            byte[] data,
-            string description,
-            CancellationToken cancellationToken)
-        {
-            try
+            if (settings.Tls.Enabled)
             {
-                // Command handlers run concurrently (the listener raises events without awaiting them), so writes
-                // to one client are serialized here; otherwise pipelined replies could interleave or reorder.
-                // TCP flow control already applies backpressure when the client is slow to read.
-                if (_Clients.TryGetValue(clientGuid, out TcpClient client)
-                    && _ClientWriteLocks.TryGetValue(clientGuid, out SemaphoreSlim writeLock)
-                    && client.Connected)
-                {
-                    await writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-                    try
-                    {
-                        // ClientInfo.Stream is the TLS stream on a TLS listener, the socket stream otherwise.
-                        System.IO.Stream stream = _Resp.Listener.RetrieveClientByGuid(clientGuid)?.Stream ?? client.GetStream();
-                        await stream.WriteAsync(data, 0, data.Length, cancellationToken).ConfigureAwait(false);
-                        await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                        return data.Length;
-                    }
-                    finally
-                    {
-                        writeLock.Release();
-                    }
-                }
-                else
-                {
-                    RedishInstrumentation.ResponseFailed(RedishTelemetry.ErrorClientGone);
-                    _Logging.Debug(_Header + $"client {clientGuid} not found or disconnected");
-                    return 0;
-                }
+                if (string.IsNullOrEmpty(settings.Tls.CertificateFile))
+                    throw new ArgumentException("Tls.CertificateFile is required when Tls.Enabled is true.");
+                listenerSettings.Tls.Enabled = true;
+                listenerSettings.Tls.Certificate = new X509Certificate2(settings.Tls.CertificateFile, settings.Tls.CertificatePassword);
+                listenerSettings.Tls.HandshakeTimeoutMs = settings.Tls.HandshakeTimeoutMs;
             }
-            catch (Exception ex)
-            {
-                RedishInstrumentation.ResponseFailed(ex.GetType().Name);
-                _Logging.Warn(_Header + $"error sending {description} to client {clientGuid}{Environment.NewLine}{ex.ToString()}");
-                // Remove disconnected client
-                _Clients.TryRemove(clientGuid, out _);
-                _ClientInfos.TryRemove(clientGuid, out _);
-                _ClientWriteLocks.TryRemove(clientGuid, out _);
-                return 0;
-            }
+
+            return listenerSettings;
         }
 
         private void Log(string message, bool isError = false)

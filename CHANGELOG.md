@@ -2,6 +2,25 @@
 
 Notes from current version:
 
+Unreleased (Redish.Server and documentation; the RedisRespServer package is unchanged from 0.4.0)
+- Redish.Server runs on the 0.4.0 request path: Redis framing (inline commands, Redis's protocol errors, the POST
+  and Host: guard), commands read from `Arguments`, each request executed in order on its connection's read loop,
+  and replies appended to a per-connection `RespReplyBuffer` written once per batch on `RequestsParsed`. Before,
+  each command ran in an `async void` handler and wrote its own reply under a per-client lock.
+- Fix: Redish.Server replies are encoded as Latin-1, matching how arguments are decoded. Before, replies were
+  encoded as UTF-8 while bulk lengths counted characters, so any value with a byte of 0x80 or more (UTF-8 text
+  such as "é", or binary data) got a reply whose length did not match its bytes. `INFO` declares its exact
+  byte length.
+- Redish.Server settings: `MaxBulkLength` (Redis's `proto-max-bulk-len`, default 512 MiB) and `Tls` (`Enabled`,
+  `CertificateFile`, `CertificatePassword`, `HandshakeTimeoutMs`).
+- Removed Redish.Server's `InlineCommandHandler`, which ran bulk strings as commands without replying; inline
+  commands are now parsed by the library.
+- Telemetry: Redish's `respond` stage now measures encoding the reply; socket write failures are counted per batch
+  in `redish.response.errors`; `client_gone` is no longer emitted.
+- New test suite `RedishProtocol` (8 cases).
+- README: full accuracy pass and a new Motivation section (exploration, testing, and production).
+- Moved the completed design documents to `archive/`.
+
 v0.4.0
 Production plumbing: the parser, the read loop, and the connection API were rewritten so a production server can
 run on the library (PepperX will move back onto it). Public API changes are additive; behavior changes are listed

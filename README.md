@@ -5,11 +5,22 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE.md)
 [![.NET 8.0](https://img.shields.io/badge/.NET-8.0-purple.svg)](https://dotnet.microsoft.com/download/dotnet/8.0)
 
-A .NET 8.0 library for building Redis-compatible servers using the RESP (Redis Serialization Protocol). Provides low-level protocol parsing and event-driven architecture for implementing custom Redis servers.
+A .NET library for building Redis-compatible servers on RESP (the Redis Serialization Protocol). It targets .NET 8.0 and runs on .NET 8 and later. It accepts connections (optionally over TLS or behind a PROXY protocol load balancer), parses requests exactly as Redis does, and raises events; your code supplies the commands, the storage, and the replies.
 
 ## Motivation
 
-The motivation behind building this library is to 1) expose an interface for C# developers to build their own Redis-compatible backend services and 2) have a platform on which to rapidly prototype data path improvements, enhancements, integrations, or anything else they can dream without requiring a thorough understand of Redis and C.  The intent of the library is to inspire exploration, and in no uncertain terms, NOT to try and rebuild the wheel or otherwise create an alternative to a beloved, mature platform like Redis.
+This library gives C# developers the RESP plumbing of a Redis-compatible service, so they can spend their time on
+what the service does rather than on the protocol. It supports three uses:
+
+- **Exploration**: prototype data path ideas, integrations, and new commands without needing a deep understanding
+  of Redis's internals or C.
+- **Testing**: stand up servers that speak RESP exactly as Redis does, to test clients, proxies, and tools.
+- **Production**: build production servers and gateways. The request framing matches Redis 8.12.1 byte for byte,
+  parsing is linear-time with no library allocation per request, and the listener supports TLS, PROXY protocol v2,
+  connection management, and OpenTelemetry-compatible telemetry.
+
+It is not a replacement for Redis: it implements the protocol, and leaves commands and storage to the server you build
+on it.
 
 ## Features
 
@@ -21,8 +32,8 @@ The motivation behind building this library is to 1) expose an interface for C# 
 - 🏗️ **Modular Design** - Build custom Redis servers with `RespListener` and `RespInterface`
 - ⚡ **Async/Await Support** - Non-blocking TCP server with proper async patterns
 - 🧵 **Multi-Client Support** - Handle multiple concurrent client connections
-- 📊 **Data Type Support** - String, Hash, List, Set, SortedSet, JSON, Stream value types
-- 🔐 **Authentication Framework** - Built-in authentication event handling
+- 📊 **Value Model** - A `RedisValue` base class with expiration and a `RedisValueType` enum (String, Hash, List, Set, SortedSet, Json, Stream); Redish.Server implements each type
+- 🔐 **Authentication Hooks** - An `Authenticate` callback on `RespInterface` for your AUTH handler, and Redis's limits for unauthenticated connections
 - 🔀 **PROXY Protocol v2** - Optional: behind a TCP load balancer, see each client's real address (off by default, trusted proxies only)
 - 📈 **Built-in Observability** - OpenTelemetry-compatible metrics and traces from the library (`RedisRespServer` meter and activity source), full metrics, traces, and logs from Redish.Server, and a ready-made Prometheus, Tempo, Loki, and Grafana stack. See [TELEMETRY.md](TELEMETRY.md)
 
@@ -47,16 +58,19 @@ cd Redish.Server
 dotnet run
 ```
 
-Server starts on port 6379 and supports Redis commands like SET, GET, DEL, MSET, MGET, INCR, INCRBY, DECR, HMSET, and more.
+The server listens on port 6379 and supports 75 commands across strings, hashes, lists, sets, sorted sets, JSON, and
+streams. `redish.json` (read from the working directory, and written with defaults when missing) sets the port, `MaxBulkLength`, `Tls` (a .pfx
+certificate file and password), logging, storage, and telemetry.
 
 ### 2. Using Sample.RedisInterface (Basic Example)
 
 ```bash
-cd Sample.RedisInterface
+cd ../Sample.RedisInterface
 dotnet run
 ```
 
-This starts a simple Redis server on port 6379 with basic command support.
+This starts a simple Redis server on port 6379 with basic command support (pass another port as the first
+argument).
 
 ## Observability
 
@@ -111,7 +125,7 @@ await listener.StartAsync();
 
 ## Core Architecture
 
-The library has three main components:
+The library provides the first two components; the third is yours:
 
 ### 1. RespListener (Low-level TCP + Protocol Parser)
 - TCP server listening on a configurable address and port, with optional TLS and PROXY protocol v2
@@ -122,19 +136,20 @@ The library has three main components:
 ### 2. RespInterface (High-level API)
 - Wraps RespListener with additional functionality
 - Provides both event handlers and functional handlers
-- Includes authentication support
+- Holds an `Authenticate` callback (`Func<string, string, bool>`) for your AUTH handler to call
 - The `Func<..., string>` handlers' return values are ignored: write replies to `ClientInfo.Stream`
 
 ### 3. Storage Layer (Application-specific)
 - You implement your own storage logic
-- Built-in `RedisValue` base class with expiration support
-- Sample implementations show in-memory storage
+- The library provides the `RedisValue` base class with expiration support
+- Redish.Server and the samples show in-memory storage
 
 ## Building Your Own Redis Server
 
 ### Basic Server with RespListener
 
 ```csharp
+using System.Text;
 using RedisResp;
 
 RespListener listener = new RespListener(6379, new RespListenerSettings { Framing = RespFramingEnum.Redis });
@@ -182,65 +197,69 @@ await respInterface.StartAsync();
 
 ### Implementing Redis Commands
 
-Based on the Sample.RedisInterface project, here's how to handle basic commands:
+A small key-value server. Commands run on the connection's read loop, in order; replies go into a per-connection
+`RespReplyBuffer` that is written once per batch of pipelined requests. Values are stored as bytes, so any value
+round-trips exactly:
 
 ```csharp
-private static readonly ConcurrentDictionary<string, RedisValue> _storage = new();
+using System.Collections.Concurrent;
+using System.Text;
+using RedisResp;
 
-private async void HandleRedisCommand(object sender, RespDataReceivedEventArgs e)
+public sealed class KeyValueServer
 {
-    if (e.Value is not object[] args || args.Length == 0) return;
-    
-    string command = args[0].ToString().ToUpper();
-    string response = command switch
+    private readonly RespListener _Listener;
+    private readonly ConcurrentDictionary<string, byte[]> _Store = new ConcurrentDictionary<string, byte[]>();
+    private readonly ConcurrentDictionary<Guid, RespReplyBuffer> _Replies = new ConcurrentDictionary<Guid, RespReplyBuffer>();
+
+    public KeyValueServer(int port)
     {
-        "GET" when args.Length >= 2 => HandleGet(args[1].ToString()),
-        "SET" when args.Length >= 3 => HandleSet(args[1].ToString(), args[2].ToString()),
-        "DEL" when args.Length >= 2 => HandleDel(args[1].ToString()),
-        "EXISTS" when args.Length >= 2 => HandleExists(args[1].ToString()),
-        "KEYS" when args.Length >= 2 => HandleKeys(args[1].ToString()),
-        "MSET" when args.Length >= 3 => HandleMset(args),
-        "MGET" when args.Length >= 2 => HandleMget(args),
-        "INCR" when args.Length >= 2 => HandleIncr(args[1].ToString()),
-        "INCRBY" when args.Length >= 3 => HandleIncrBy(args[1].ToString(), args[2].ToString()),
-        "DECR" when args.Length >= 2 => HandleDecr(args[1].ToString()),
-        "HMSET" when args.Length >= 4 => HandleHmset(args),
-        "PING" => "+PONG\r\n",
-        "FLUSHDB" => HandleFlushDB(),
-        _ => "-ERR unknown command\r\n"
-    };
-    
-    // Send response back to client
-    await SendResponseAsync(e.ClientGUID, response);
-}
-
-private async Task SendResponseAsync(Guid clientGuid, string response)
-{
-    ClientInfo client = _listener.RetrieveClientByGuid(clientGuid);
-    if (client == null) return;
-    byte[] data = Encoding.UTF8.GetBytes(response);
-    await client.Stream.WriteAsync(data, 0, data.Length);   // the TLS stream on a TLS listener
-}
-
-private string HandleGet(string key)
-{
-    if (_storage.TryGetValue(key, out var value) && !value.IsExpired && value is StringValue stringVal)
-    {
-        return $"${stringVal.Value.Length}\r\n{stringVal.Value}\r\n";
+        _Listener = new RespListener(port, new RespListenerSettings { Framing = RespFramingEnum.Redis, DecodeValues = false });
+        _Listener.ClientConnected += (s, e) => _Replies[e.GUID] = new RespReplyBuffer();
+        _Listener.ClientDisconnected += (s, e) => { if (_Replies.TryRemove(e.GUID, out RespReplyBuffer b)) b.Dispose(); };
+        _Listener.ArrayReceived += (s, e) => Execute(e.Arguments, _Replies[e.ClientGUID]);
+        _Listener.RequestsParsed += (s, e) =>
+        {
+            RespReplyBuffer buffer = _Replies[e.ClientGUID];
+            if (buffer.Length > 0) buffer.FlushAsync(e.Client.Stream).AsTask().GetAwaiter().GetResult();
+        };
     }
-    return "$-1\r\n"; // null
-}
 
-private string HandleSet(string key, string value)
-{
-    _storage[key] = new StringValue(value);
-    return "+OK\r\n";
+    public Task StartAsync() => _Listener.StartAsync();
+
+    private void Execute(IReadOnlyList<byte[]> args, RespReplyBuffer reply)
+    {
+        string command = Encoding.ASCII.GetString(args[0]).ToUpperInvariant();
+        string key = args.Count > 1 ? Encoding.UTF8.GetString(args[1]) : null;
+        switch (command)
+        {
+            case "PING":
+                reply.AppendSimpleString("PONG");
+                break;
+            case "SET" when args.Count == 3:
+                _Store[key] = args[2];
+                reply.AppendSimpleString("OK");
+                break;
+            case "GET" when args.Count == 2:
+                if (_Store.TryGetValue(key, out byte[] value)) reply.AppendBulk(value);
+                else reply.AppendNullBulk();
+                break;
+            case "DEL" when args.Count >= 2:
+                long removed = 0;
+                for (int i = 1; i < args.Count; i++) if (_Store.TryRemove(Encoding.UTF8.GetString(args[i]), out _)) removed++;
+                reply.AppendInteger(removed);
+                break;
+            default:
+                reply.AppendError("ERR unknown command '" + command + "'");
+                break;
+        }
+    }
 }
 ```
 
 ## Custom Storage Backends
 
-The library includes a `StorageBase` abstract class in Redish.Server for implementing custom storage:
+Redish.Server defines a `StorageBase` abstract class (in `Redish.Server.Storage`) for plugging in other storage:
 
 ```csharp
 using Redish.Server.Storage;
@@ -258,18 +277,19 @@ public class CustomStorageDriver : StorageBase
         // Implement atomic add operation
     }
     
-    public override bool Remove(string key)
+    public override bool TryRemove(string key, out RedisValue value)
     {
         // Implement key removal
     }
     
-    // Implement other abstract methods...
+    // Also: TryGetValue, TryUpdate, GetAllKeys, Count, Clear, and ContainsKeyInternal
 }
 ```
 
 ## Supported RESP Data Types
 
-The `RespListener` can parse and raise events for:
+With the default `Typed` framing, `RespListener` parses and raises events for every RESP2 and RESP3 value
+(with `Redis` framing, clients send only requests, which raise `ArrayReceived`):
 
 ### RESP2 Types
 - **Simple Strings** (`+OK\r\n`) - `SimpleStringReceived` event
@@ -277,7 +297,7 @@ The `RespListener` can parse and raise events for:
 - **Integers** (`:100\r\n`) - `IntegerReceived` event
 - **Bulk Strings** (`$5\r\nhello\r\n`) - `BulkStringReceived` event
 - **Arrays** (`*2\r\n$3\r\nSET\r\n$3\r\nkey\r\n`) - `ArrayReceived` event
-- **Null** (`$-1\r\n`) - `NullReceived` event
+- **Null** (`$-1\r\n`, `*-1\r\n`) - `NullReceived` event
 
 ### RESP3 Types  
 - **Doubles** (`,1.23\r\n`) - `DoubleReceived` event
@@ -289,6 +309,7 @@ The `RespListener` can parse and raise events for:
 - **Sets** (`~2\r\n+a\r\n+b\r\n`) - `SetReceived` event
 - **Attributes** (`|1\r\n+attr\r\n+val\r\n`) - `AttributeReceived` event
 - **Push** (`>2\r\n+pubsub\r\n+message\r\n`) - `PushReceived` event
+- **Null** (`_\r\n`) - `NullReceived` event
 
 ## Request Framing and Inline Commands
 
@@ -481,7 +502,7 @@ await listener.StartAsync();                         // throws if the certificat
 - `ClientInfo.LocalEndPoint` is the address the client connected to (the PROXY header's destination when one
   was sent).
 - `ClientDisconnected` is raised exactly once per connection, never under the listener's lock, and `Stop` waits
-  for every connection to close.
+  up to 5 seconds for the connections to close.
 
 ## Client Compatibility
 
@@ -534,23 +555,26 @@ public enum RedisValueType
 }
 ```
 
-Each `RedisValue` has automatic expiration support with `ExpiresAt`, `IsExpired`, and `SetExpiration()` methods.
+Each `RedisValue` carries its expiration: `ExpiresAt`, `IsExpired`, `GetTtl()`, `SetExpiration(seconds)`, and
+`RemoveExpiration()`. The concrete types (`StringValue`, `HashValue`, and so on) are in `Redish.Server.Models`.
 
 ## Sample Projects
 
 The repository includes several working examples:
 
-- **Redish.Server** - Full-featured Redis server with authentication and advanced data types
-- **Sample.RedisInterface** - Basic Redis server using `RespInterface` 
-- **Sample.RedisServer** - Alternative implementation example
-- **Test.StackExchangeRedis** - Compatibility testing with StackExchange.Redis client
+- **Redish.Server** - Redis-compatible server with 75 commands, AUTH and HELLO, TLS, and telemetry, built on
+  `RespInterface` with Redis framing and batched replies
+- **Sample.RedisInterface** - Basic Redis server using `RespInterface`
+- **Sample.RedisServer** - Basic Redis server using `RespListener` directly
+- **Sample.RedisClient** - Interactive RESP client
+- **Test.StackExchangeRedis** - Interactive client built on StackExchange.Redis, for checking compatibility by hand
 
 ## Testing Your Server
 
 Test with redis-cli:
 
 ```bash
-redis-cli -h localhost -p 6379
+redis-cli -h 127.0.0.1 -p 6379
 127.0.0.1:6379> SET mykey "Hello"
 OK
 127.0.0.1:6379> GET mykey
@@ -574,11 +598,10 @@ OK
 PONG
 ```
 
-Or run the test projects:
+Or try the interactive StackExchange.Redis client (from `src`):
 
 ```bash
-cd Test.StackExchangeRedis
-dotnet run
+dotnet run --project Test.StackExchangeRedis
 ```
 
 Inline commands work too:
@@ -602,29 +625,35 @@ suite ids to run only those. Time and allocation limits apply to Release builds.
 
 ## Build Requirements
 
-- .NET 8.0 SDK
+- .NET 8.0 SDK or later
 - Core library depends only on Microsoft BCL packages (System.Diagnostics.DiagnosticSource, System.Text.Encoding.CodePages)
 - Redish.Server uses SerializationHelper (2.1.0), SyslogLogging (2.3.1), and Radiant (0.1.2)
-- Tests use Touchstone 0.2.0 with xUnit and NUnit 5 adapters
+- Tests use Touchstone 0.2.0 (console runner, xUnit 2.9.3 and NUnit 5 adapters) and StackExchange.Redis 3.3.1
+- Optional: Docker, for the pinned Redis the protocol tests compare against
 
 ## Project Structure
 
 ```
 src/
-├── RedisRespServer/           # Core library (RespListener, RespInterface, RespTelemetry)
-├── Redish.Server/            # Full Redis server implementation (Telemetry/ holds its instrumentation)
-├── Sample.RedisInterface/    # Basic example server
-├── Sample.RedisServer/       # Alternative example
-├── Test.Shared/              # Touchstone test suites (run by Test.Automated, Test.Xunit, Test.Nunit)
-└── Test.StackExchangeRedis/  # Compatibility tests
+├── RedisRespServer/          # Core library (RespListener, RespInterface, RespReplyBuffer, RespTelemetry)
+├── Redish.Server/            # Redis-compatible server (Telemetry/ holds its instrumentation)
+├── Sample.RedisInterface/    # Basic example server on RespInterface
+├── Sample.RedisServer/       # Basic example server on RespListener
+├── Sample.RedisClient/       # Interactive RESP client
+├── Test.Shared/              # Touchstone test suites
+├── Test.Automated/           # Console test runner
+├── Test.Xunit/               # xUnit adapter
+├── Test.Nunit/               # NUnit adapter
+└── Test.StackExchangeRedis/  # Interactive StackExchange.Redis client
 dashboard/                    # Web dashboard (React) and its Node.js backend
 docker/                       # compose.yaml (Redish + observability stack), compose.test.yaml (pinned Redis for tests), Prometheus, Tempo, Grafana provisioning
 assets/grafana/               # Grafana dashboard JSON
+archive/                      # Completed design documents (the Redis framing specification and the 0.4.0 plan)
 ```
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE.md](../LICENSE.md) file for details.
+This project is licensed under the MIT License - see the [LICENSE.md](LICENSE.md) file for details.
 
 ---
 

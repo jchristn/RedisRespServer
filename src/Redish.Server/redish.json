@@ -1,6 +1,13 @@
 {
   "EnableConsole": true,
   "Port": 6379,
+  "MaxBulkLength": 536870912,
+  "Tls": {
+    "Enabled": false,
+    "CertificateFile": null,
+    "CertificatePassword": null,
+    "HandshakeTimeoutMs": 10000
+  },
   "Logging": {
     "Servers": [
       {

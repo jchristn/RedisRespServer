@@ -236,7 +236,7 @@ namespace Redish.Server.Telemetry
         public const string StageExecute = "execute";
 
         /// <summary>
-        /// Command stage: writing the reply to the client socket.
+        /// Command stage: encoding the reply into the connection's reply buffer (written to the socket once per batch).
         /// </summary>
         public const string StageRespond = "respond";
 
@@ -301,7 +301,8 @@ namespace Redish.Server.Telemetry
         public const string OperationUnknown = "UNKNOWN";
 
         /// <summary>
-        /// Error type for a reply addressed to a client that is no longer connected.
+        /// Error type for a reply addressed to a client that is no longer connected. Not emitted since replies are
+        /// written per batch on the connection's own read loop; kept for compatibility.
         /// </summary>
         public const string ErrorClientGone = "client_gone";
 

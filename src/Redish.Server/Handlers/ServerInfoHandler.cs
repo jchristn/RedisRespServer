@@ -186,9 +186,10 @@ namespace Redish.Server.Handlers
             }
             
             string infoString = info.ToString().TrimEnd('\r', '\n');
-            byte[] infoBytes = System.Text.Encoding.UTF8.GetBytes(infoString);
-            _Logging.Debug(_Header + $"executed: INFO {section} -> {infoBytes.Length} bytes");
-            return $"${infoBytes.Length}\r\n{infoString}\r\n";
+            // Replies are sent as Latin-1 (one byte per char), so carry the UTF-8 bytes of the text one per char.
+            string infoWire = System.Text.Encoding.Latin1.GetString(System.Text.Encoding.UTF8.GetBytes(infoString));
+            _Logging.Debug(_Header + $"executed: INFO {section} -> {infoWire.Length} bytes");
+            return $"${infoWire.Length}\r\n{infoWire}\r\n";
         }
 
         /// <summary>
