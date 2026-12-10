@@ -1,0 +1,38 @@
+.lang-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: var(--icon-color);
+  cursor: pointer;
+}
+
+.lang-select:hover,
+.lang-select:focus-within {
+  background: var(--surface-hover);
+  color: var(--icon-hover);
+}
+
+.lang-select select {
+  appearance: none;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0 2px;
+  field-sizing: content;
+  max-width: 150px;
+}
+
+.lang-select select:focus {
+  outline: none;
+}
+
+.lang-select option {
+  background: var(--surface);
+  color: var(--text-primary);
+}

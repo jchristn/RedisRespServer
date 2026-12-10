@@ -80,12 +80,20 @@ function errorMessage(err) {
   return redact(err?.message ?? String(err));
 }
 
+// Error bodies carry a stable code the UI localizes; `error` is English (or the Redis server's own text) for logs and
+// for codes the UI does not know. See dashboard/I18N.md, "Server-authored text".
+function errorBody(code, err, params) {
+  const body = { code, error: typeof err === 'string' ? err : errorMessage(err) };
+  if (params) body.params = params;
+  return body;
+}
+
 // Requires a live session and gives the route its Redis connection.
 function withRedis(req, res, next) {
   const session = sessions.get(readSessionId(req.headers.cookie));
   if (!session || session.client.status !== 'ready') {
     if (session) sessions.destroy(session.id);
-    return res.status(401).json({ error: 'Session expired. Log in again.', code: 'SESSION_EXPIRED' });
+    return res.status(401).json(errorBody('SESSION_EXPIRED', 'Session expired. Log in again.'));
   }
   req.session = session;
   req.redis = session.client;
@@ -99,11 +107,12 @@ app.post('/api/session', async (req, res) => {
   try {
     target = parseTarget(connection);
   } catch (err) {
-    return res.status(400).json({ error: errorMessage(err) });
+    return res.status(400).json(errorBody('BAD_TARGET', err));
   }
 
   if (!isTargetAllowed(target, allowList)) {
-    return res.status(403).json({ error: `Server ${target.host}:${target.port} is not in REDISH_DASHBOARD_TARGETS.` });
+    const shown = `${target.host}:${target.port}`;
+    return res.status(403).json(errorBody('TARGET_NOT_ALLOWED', `Server ${shown} is not in REDISH_DASHBOARD_TARGETS.`, { target: shown }));
   }
 
   try {
@@ -114,7 +123,7 @@ app.post('/api/session', async (req, res) => {
     res.setHeader('Set-Cookie', sessionCookie(session.id, { secure: secureCookies }));
     res.json({ connection: session.target, user: session.user });
   } catch (err) {
-    res.status(401).json({ error: errorMessage(err) });
+    res.status(401).json(errorBody('LOGIN_FAILED', err));
   }
 });
 
@@ -126,7 +135,7 @@ app.get('/api/session/targets', (req, res) => {
 // The current session, for a reloaded page.
 app.get('/api/session', (req, res) => {
   const session = sessions.get(readSessionId(req.headers.cookie));
-  if (!session) return res.status(401).json({ error: 'Not logged in.', code: 'SESSION_EXPIRED' });
+  if (!session) return res.status(401).json(errorBody('SESSION_EXPIRED', 'Not logged in.'));
   res.json({ connection: session.target, user: session.user });
 });
 
@@ -140,10 +149,11 @@ app.delete('/api/session', (req, res) => {
 
 // External services (Grafana and the observability stack) shown on the Overview page. URLs are the
 // browser-reachable, host-published addresses; credentials are local development defaults.
-function externalService(name, envPrefix, defaultUrl, description, username, password) {
+function externalService(id, name, envPrefix, defaultUrl, description, username, password) {
   const url = process.env[`${envPrefix}_URL`] ?? defaultUrl;
   if (!url) return null;
   return {
+    id,
     name,
     url,
     description,
@@ -154,12 +164,12 @@ function externalService(name, envPrefix, defaultUrl, description, username, pas
 
 app.get('/api/observability/services', (req, res) => {
   const services = [
-    externalService('Grafana', 'GRAFANA', 'http://localhost:3000', 'Dashboards (Redish folder): overview, commands, connections, expiration, runtime, dashboard backend', 'admin', 'admin'),
-    externalService('Prometheus', 'PROMETHEUS', 'http://localhost:9090', 'Metrics store and PromQL', null, null),
-    externalService('Tempo', 'TEMPO', 'http://localhost:3200', 'Trace store API (browse traces from Grafana Explore)', null, null),
-    externalService('Loki', 'LOKI', 'http://localhost:3100', 'Log store API (browse logs from Grafana Explore)', null, null),
-    externalService('Redish metrics', 'REDISH_METRICS', 'http://localhost:9464/metrics', 'Redish server Prometheus scrape endpoint', null, null),
-    externalService('Dashboard metrics', 'DASHBOARD_METRICS', 'http://localhost:9465/metrics', 'Dashboard backend Prometheus scrape endpoint', null, null),
+    externalService('grafana', 'Grafana', 'GRAFANA', 'http://localhost:3000', 'Dashboards (Redish folder): overview, commands, connections, expiration, runtime, dashboard backend', 'admin', 'admin'),
+    externalService('prometheus', 'Prometheus', 'PROMETHEUS', 'http://localhost:9090', 'Metrics store and PromQL', null, null),
+    externalService('tempo', 'Tempo', 'TEMPO', 'http://localhost:3200', 'Trace store API (browse traces from Grafana Explore)', null, null),
+    externalService('loki', 'Loki', 'LOKI', 'http://localhost:3100', 'Log store API (browse logs from Grafana Explore)', null, null),
+    externalService('redishMetrics', 'Redish metrics', 'REDISH_METRICS', 'http://localhost:9464/metrics', 'Redish server Prometheus scrape endpoint', null, null),
+    externalService('dashboardMetrics', 'Dashboard metrics', 'DASHBOARD_METRICS', 'http://localhost:9465/metrics', 'Dashboard backend Prometheus scrape endpoint', null, null),
   ].filter((s) => s !== null && s.url !== '');
   res.json(services);
 });
@@ -170,7 +180,7 @@ app.get('/api/ping', withRedis, async (req, res) => {
     const result = await req.redis.ping();
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -181,7 +191,7 @@ app.get('/api/info', withRedis, async (req, res) => {
     const result = section ? await req.redis.info(section) : await req.redis.info();
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -191,7 +201,7 @@ app.get('/api/stats', withRedis, async (req, res) => {
     const info = await req.redis.info();
     res.json({ info });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -201,7 +211,7 @@ app.get('/api/database/size', withRedis, async (req, res) => {
     const size = await req.redis.dbsize();
     res.json({ size });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -212,7 +222,7 @@ app.post('/api/database/select', withRedis, async (req, res) => {
     await req.redis.select(db);
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -222,7 +232,7 @@ app.post('/api/database/flush', withRedis, async (req, res) => {
     await req.redis.flushdb();
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -237,7 +247,7 @@ app.get('/api/keys', withRedis, async (req, res) => {
     const [newCursor, keys] = await req.redis.scan(cursor, 'MATCH', pattern, 'COUNT', count);
     res.json({ cursor: newCursor, keys });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -247,7 +257,7 @@ app.get('/api/keys/:key/type', withRedis, async (req, res) => {
     const type = await req.redis.type(req.params.key);
     res.json({ type });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -257,7 +267,7 @@ app.get('/api/keys/:key/ttl', withRedis, async (req, res) => {
     const ttl = await req.redis.ttl(req.params.key);
     res.json({ ttl });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -268,7 +278,7 @@ app.put('/api/keys/:key/ttl', withRedis, async (req, res) => {
     await req.redis.expire(req.params.key, seconds);
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -278,7 +288,7 @@ app.delete('/api/keys/:key/ttl', withRedis, async (req, res) => {
     await req.redis.persist(req.params.key);
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -288,7 +298,7 @@ app.delete('/api/keys/:key', withRedis, async (req, res) => {
     const deleted = await req.redis.del(req.params.key);
     res.json({ deleted });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -299,7 +309,7 @@ app.post('/api/keys/:key/rename', withRedis, async (req, res) => {
     await req.redis.rename(req.params.key, newKey);
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -309,7 +319,7 @@ app.get('/api/strings/:key', withRedis, async (req, res) => {
     const value = await req.redis.get(req.params.key);
     res.json(value);
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -323,7 +333,7 @@ app.put('/api/strings/:key', withRedis, async (req, res) => {
     }
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -333,7 +343,7 @@ app.get('/api/hashes/:key', withRedis, async (req, res) => {
     const value = await req.redis.hgetall(req.params.key);
     res.json(value);
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -343,7 +353,7 @@ app.put('/api/hashes/:key', withRedis, async (req, res) => {
     await req.redis.hset(req.params.key, field, value);
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -352,7 +362,7 @@ app.delete('/api/hashes/:key/:field', withRedis, async (req, res) => {
     const deleted = await req.redis.hdel(req.params.key, req.params.field);
     res.json({ deleted });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -364,7 +374,7 @@ app.get('/api/lists/:key', withRedis, async (req, res) => {
     const value = await req.redis.lrange(req.params.key, start, stop);
     res.json(value);
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -379,7 +389,7 @@ app.post('/api/lists/:key', withRedis, async (req, res) => {
     }
     res.json({ length });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -394,7 +404,7 @@ app.post('/api/lists/:key/pop', withRedis, async (req, res) => {
     }
     res.json(value);
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -404,7 +414,7 @@ app.get('/api/sets/:key', withRedis, async (req, res) => {
     const members = await req.redis.smembers(req.params.key);
     res.json(members);
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -414,7 +424,7 @@ app.post('/api/sets/:key', withRedis, async (req, res) => {
     const added = await req.redis.sadd(req.params.key, ...members);
     res.json({ added });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -424,7 +434,7 @@ app.post('/api/sets/:key/remove', withRedis, async (req, res) => {
     const removed = await req.redis.srem(req.params.key, ...members);
     res.json({ removed });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -449,7 +459,7 @@ app.get('/api/zsets/:key', withRedis, async (req, res) => {
       res.json(result);
     }
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -464,7 +474,7 @@ app.post('/api/zsets/:key', withRedis, async (req, res) => {
     const added = await req.redis.zadd(req.params.key, ...args);
     res.json({ added });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -474,7 +484,7 @@ app.post('/api/zsets/:key/remove', withRedis, async (req, res) => {
     const removed = await req.redis.zrem(req.params.key, ...members);
     res.json({ removed });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -496,7 +506,7 @@ app.get('/api/streams/:key', withRedis, async (req, res) => {
     });
     res.json(entries);
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -510,7 +520,7 @@ app.post('/api/streams/:key', withRedis, async (req, res) => {
     const newId = await req.redis.xadd(req.params.key, id, ...args);
     res.json({ id: newId });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -519,7 +529,7 @@ app.get('/api/streams/:key/info', withRedis, async (req, res) => {
     const info = await req.redis.xinfo('STREAM', req.params.key);
     res.json(info);
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -529,7 +539,7 @@ app.post('/api/streams/:key/delete', withRedis, async (req, res) => {
     const deleted = await req.redis.xdel(req.params.key, ...ids);
     res.json({ deleted });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -551,7 +561,7 @@ app.put('/api/json/:key', withRedis, async (req, res) => {
     await req.redis.call('JSON.SET', req.params.key, path, JSON.stringify(value));
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -561,28 +571,47 @@ app.delete('/api/json/:key', withRedis, async (req, res) => {
     await req.redis.call('JSON.DEL', req.params.key, path);
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
 // Client list
 app.get('/api/clients', withRedis, async (req, res) => {
   try {
-    const result = await req.redis.client('LIST');
-    // Parse client list string into objects
+    const [result, selfId] = await Promise.all([
+      req.redis.client('LIST'),
+      req.redis.client('ID').catch(() => null),
+    ]);
+    // Parse "id=1 addr=... name=..." lines into objects; `self` marks the dashboard's own connection.
     const clients = result.split('\n').filter(Boolean).map(line => {
       const client = {};
-      line.split(' ').forEach(pair => {
-        const [key, value] = pair.split('=');
-        if (key && value !== undefined) {
-          client[key] = value;
-        }
+      line.trim().split(' ').forEach(pair => {
+        const eq = pair.indexOf('=');
+        if (eq > 0) client[pair.slice(0, eq)] = pair.slice(eq + 1);
       });
+      client.self = selfId !== null && String(selfId) === client.id;
       return client;
     });
     res.json(clients);
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
+  }
+});
+
+// Disconnect a client (CLIENT KILL ID). Needs @admin permission on the server.
+app.post('/api/clients/:id/kill', withRedis, async (req, res) => {
+  const id = String(req.params.id);
+  if (!/^[1-9][0-9]*$/.test(id)) return res.status(400).json(errorBody('BAD_CLIENT_ID', 'Client id must be a positive integer.'));
+  try {
+    const selfId = await req.redis.client('ID').catch(() => null);
+    if (selfId !== null && String(selfId) === id) {
+      return res.status(400).json(errorBody('KILL_SELF', 'The dashboard will not disconnect its own connection.'));
+    }
+    const killed = await req.redis.call('CLIENT', 'KILL', 'ID', id);
+    if (Number(killed) === 0) return res.status(404).json(errorBody('CLIENT_NOT_FOUND', 'No such client.'));
+    res.json({ killed: Number(killed) });
+  } catch (err) {
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 
@@ -594,7 +623,7 @@ app.post('/api/command', withRedis, async (req, res) => {
     // Parse command string into parts
     const parts = parseCommand(command);
     if (parts.length === 0) {
-      return res.json({ error: 'Empty command' });
+      return res.json(errorBody('EMPTY_COMMAND', 'Empty command'));
     }
 
     const cmd = parts[0].toLowerCase();
@@ -603,7 +632,7 @@ app.post('/api/command', withRedis, async (req, res) => {
     const result = await req.redis.call(cmd, ...args);
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err) });
+    res.status(500).json(errorBody('SERVER_ERROR', err));
   }
 });
 

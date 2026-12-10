@@ -1,68 +1,89 @@
 .sidebar {
   position: fixed;
   top: var(--topbar-height);
-  left: 0;
+  inset-inline-start: 0;
   bottom: 0;
   width: var(--sidebar-width);
-  background-color: var(--bg-secondary);
-  border-right: 1px solid var(--border-color);
+  background-color: var(--surface);
+  border-inline-end: 1px solid var(--border-color);
   display: flex;
   flex-direction: column;
   z-index: 90;
+  overflow-y: auto;
 }
 
 .sidebar-nav {
   flex: 1;
-  padding: 16px 12px;
+  padding: 10px 8px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 1px;
+}
+
+.sidebar-section {
+  padding: 10px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+}
+
+[data-script] .sidebar-section {
+  text-transform: none;
+  letter-spacing: 0;
 }
 
 .sidebar-link {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
+  gap: 10px;
+  padding: 6px 10px;
+  min-height: 32px;
   color: var(--text-secondary);
   text-decoration: none;
-  border-radius: 8px;
-  transition: all 0.2s;
+  border-radius: 6px;
+  transition: background-color 0.15s, color 0.15s;
   font-weight: 500;
+  font-size: 13.5px;
+}
+
+.sidebar-link .icon {
+  color: var(--icon-color);
 }
 
 .sidebar-link:hover {
-  background-color: var(--bg-tertiary);
+  background-color: var(--surface-hover);
   color: var(--text-primary);
   text-decoration: none;
 }
 
 .sidebar-link.active {
   background-color: var(--accent-light);
-  color: var(--accent-color);
+  color: var(--text-primary);
+  box-shadow: inset 3px 0 0 var(--accent-color);
 }
 
-.sidebar-icon {
-  font-size: 18px;
-  width: 24px;
-  text-align: center;
+[dir="rtl"] .sidebar-link.active {
+  box-shadow: inset -3px 0 0 var(--accent-color);
+}
+
+.sidebar-link.active .icon {
+  color: var(--accent-color);
 }
 
 .sidebar-label {
-  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sidebar-footer {
-  padding: 16px;
+  padding: 8px;
   border-top: 1px solid var(--border-color);
 }
 
-.sidebar-help a {
-  font-size: 12px;
+.sidebar-footer .sidebar-link {
+  font-size: 12.5px;
   color: var(--text-muted);
-  text-decoration: none;
-}
-
-.sidebar-help a:hover {
-  color: var(--accent-color);
 }

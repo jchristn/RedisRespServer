@@ -1,0 +1,46 @@
+name: Dashboard
+
+# Runs on every push to every branch and on every pull request: backend unit tests, i18n tests (locale resolution,
+# formatters, pseudo-locales, representative-locale smoke), and the i18n gate (missing/orphaned/unused keys, ICU and
+# placeholder parity, UTF-8 corruption, hard-coded UI strings, controls without tooltips), then a production build.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+jobs:
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - run: npm ci
+
+      - name: Tests (backend, i18n, i18n gate)
+        run: >-
+          node --test --test-timeout=20000
+          --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=junit --test-reporter-destination=test-results.xml
+          server/*.test.js src/i18n/*.test.js scripts/*.test.js
+
+      - name: i18n gate
+        run: npm run i18n:check
+
+      - name: Build
+        run: npm run build
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-test-results
+          path: dashboard/test-results.xml

@@ -2,6 +2,39 @@
 
 Notes from current version:
 
+Redish.Server v0.2.1 (images `jchristn77/redish:v0.2.1` and `jchristn77/redish-ui:v0.2.1`; the RedisRespServer
+package is unchanged at 0.4.0)
+
+Server
+- `CLIENT KILL`: the old `ip:port` form and the filter form (`ID`, `ADDR`, `USER`, `MAXAGE`, `SKIPME`, default
+  `SKIPME yes`), returning `+OK` or the number of clients closed, as in Redis. A client that kills itself is closed
+  after its replies are written. Needs `@admin` (it is `@dangerous`), like Redis.
+- `INFO` with no section (or `default`, `all`, `everything`) returns every section: server, clients, memory,
+  persistence, stats, replication, cpu, keyspace. Before, it returned an abbreviated subset without clients, stats or
+  keyspace. `INFO` accepts several sections and ignores unknown ones, as Redis does.
+- New `# Clients` section (`connected_clients`) and a real `total_commands_processed` count.
+- New `# Persistence` section: `redish_storage_mode` (`ram` or `sqlite`); in SQLite mode also the database path, file
+  and write-ahead-log sizes, stored rows, pending writes, synchronous mode, and value-cache usage, entries, hits,
+  misses, evictions, shards and hit ratio.
+- `INFO server` reports `redish_version`.
+
+Dashboard
+- Internationalized: English, Spanish, Portuguese, French, Italian, German, Chinese, Arabic (right-to-left), Russian,
+  Malay, Hindi and Japanese, plus expansion and RTL pseudo-locales. Language menu on the login page and in the top
+  bar; the choice persists. Locale-aware numbers, bytes, durations and dates. See `dashboard/I18N.md`.
+- Every control has a tooltip (hover or keyboard focus).
+- Darker palette, dark theme by default; compact navigation; icon buttons for refresh, theme, GitHub, Discord,
+  language and logout.
+- Overview: Version and Storage KPI cards, and a Storage section with the SQLite and cache statistics (or a warning
+  that data is in memory only).
+- Clients is a sortable, filterable, paged table with column selection and a Disconnect action (`CLIENT KILL ID`,
+  with confirmation). The dashboard's own connection is marked and cannot be disconnected.
+- Keys: the pattern box explains glob syntax (`*`, `?`, `[abc]`, `[a-z]`, `\`). Deletes and flushes use
+  confirmation dialogs instead of browser prompts.
+- Backend errors carry stable codes (`code`, `params`) so the UI can localize them.
+- CI: `.github/workflows/dashboard.yml` runs the backend tests, the i18n tests, the i18n gate and the build on every
+  push and pull request.
+
 Redish.Server v0.2.0 (images `jchristn77/redish:v0.2.0` and `jchristn77/redish-ui:v0.2.0`; the RedisRespServer
 package is unchanged at 0.4.0)
 

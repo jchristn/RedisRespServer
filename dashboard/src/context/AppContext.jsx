@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
-import { RedisApi, login, logout, currentSession } from '../utils/api';
+import { RedisApi, ApiError, login, logout, currentSession } from '../utils/api';
 
 const AppContext = createContext(null);
 
@@ -15,11 +15,12 @@ export function AppProvider({ children }) {
   );
   const [user, setUser] = useState(null);
   const [theme, setTheme] = useState(() =>
-    localStorage.getItem(STORAGE_KEYS.THEME) || 'light'
+    localStorage.getItem(STORAGE_KEYS.THEME) || 'dark'
   );
   const [selectedDb, setSelectedDb] = useState(0);
   const [isConnected, setIsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(true);
+  // An ApiError (or null). Kept as an object, not text, so it re-renders in the current language.
   const [error, setError] = useState(null);
   const [serverInfo, setServerInfo] = useState(null);
 
@@ -29,7 +30,7 @@ export function AppProvider({ children }) {
     setUser(null);
     setServerInfo(null);
     setSelectedDb(0);
-    setError('Session expired. Log in again.');
+    setError(new ApiError('SESSION_EXPIRED'));
   }, []);
 
   const api = useMemo(() => (isConnected ? new RedisApi(handleExpired) : null), [isConnected, handleExpired]);
@@ -80,7 +81,7 @@ export function AppProvider({ children }) {
       await startSession(session);
       return true;
     } catch (err) {
-      setError(err.message);
+      setError(err);
       setIsConnected(false);
       return false;
     } finally {
@@ -102,7 +103,7 @@ export function AppProvider({ children }) {
       await api.selectDatabase(db);
       setSelectedDb(db);
     } catch (err) {
-      setError(err.message);
+      setError(err);
     }
   };
 

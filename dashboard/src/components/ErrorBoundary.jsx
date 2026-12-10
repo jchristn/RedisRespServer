@@ -1,5 +1,8 @@
 import { Component } from 'react';
+import i18next from '../i18n';
+import Icon from './Icon';
 
+// Render errors are caught here. Class components cannot use hooks, so text comes from i18next directly.
 export default class ErrorBoundary extends Component {
   constructor(props) {
     super(props);
@@ -16,47 +19,29 @@ export default class ErrorBoundary extends Component {
   }
 
   render() {
-    if (this.state.hasError) {
-      return (
-        <div className="error-boundary">
-          <div className="empty-state">
-            <span className="empty-state-icon">&#9888;&#65039;</span>
-            <h3 className="empty-state-title">Something went wrong</h3>
-            <p className="empty-state-description">
-              {this.state.error?.message || 'An unexpected error occurred'}
-            </p>
-            {this.state.errorInfo && (
-              <details style={{ marginTop: '1rem', textAlign: 'left' }}>
-                <summary style={{ cursor: 'pointer', marginBottom: '0.5rem' }}>
-                  Error Details
-                </summary>
-                <pre
-                  style={{
-                    fontSize: '0.75rem',
-                    padding: '1rem',
-                    background: 'var(--bg-secondary)',
-                    borderRadius: '4px',
-                    overflow: 'auto',
-                    maxHeight: '200px',
-                  }}
-                >
-                  {this.state.error?.stack}
-                  {'\n\nComponent Stack:'}
-                  {this.state.errorInfo.componentStack}
-                </pre>
-              </details>
-            )}
-            <button
-              className="btn btn-primary mt-4"
-              onClick={() => window.location.reload()}
-            >
-              Reload Page
-            </button>
-          </div>
+    if (!this.state.hasError) return this.props.children;
+    const t = i18next.t.bind(i18next);
+    return (
+      <div className="error-boundary">
+        <div className="empty-state">
+          <Icon name="warning" size={32} className="empty-state-icon" />
+          <h3 className="empty-state-title">{t('errors.renderTitle')}</h3>
+          <p className="empty-state-description">{this.state.error?.message || t('errors.UNKNOWN')}</p>
+          {this.state.errorInfo && (
+            <details className="error-details">
+              <summary data-tip={t('errors.detailsTooltip')}>{t('errors.details')}</summary>
+              <pre className="code-block" dir="ltr">
+                {this.state.error?.stack}
+                {'\n\n'}
+                {this.state.errorInfo.componentStack}
+              </pre>
+            </details>
+          )}
+          <button className="btn btn-primary mt-4" onClick={() => window.location.reload()} data-tip={t('errors.reloadTooltip')}>
+            {t('errors.reload')}
+          </button>
         </div>
-      );
-    }
-
-    return this.props.children;
+      </div>
+    );
   }
 }

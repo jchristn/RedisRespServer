@@ -14,9 +14,9 @@
 }
 
 .dashboard-content {
-  margin-left: var(--sidebar-width);
+  margin-inline-start: var(--sidebar-width);
   margin-top: var(--topbar-height);
-  padding: 24px;
+  padding: 20px 28px 32px;
   min-height: calc(100vh - var(--topbar-height));
 }
 
@@ -24,11 +24,22 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 24px;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.page-heading {
+  min-width: 0;
+}
+
+.page-subtitle {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--text-muted);
 }
 
 .page-title {
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 600;
   color: var(--text-primary);
   margin: 0;
@@ -37,5 +48,16 @@
 .page-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.updated-at {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.dashboard {
+  background-color: var(--bg-app);
 }

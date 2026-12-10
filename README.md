@@ -145,6 +145,10 @@ default); `FLUSHDB` clears the selected one and `FLUSHALL` clears all. `SCAN` pa
 cursor, `MATCH`, `COUNT`, and `TYPE`: a key present for the whole walk is returned at least once, and exactly once
 when nothing changes.
 
+`INFO persistence` reports the mode (`redish_storage_mode:ram` or `sqlite`) and, in SQLite mode, the database path,
+file and write-ahead-log sizes, stored rows, pending writes, and the value cache's usage, entries, hits, misses,
+evictions, and hit ratio. The dashboard's Overview page shows the same figures.
+
 ### Dashboard login
 
 The web dashboard (`dashboard/`, image `jchristn77/redish-ui`) logs in with a server address, user name, and
@@ -158,6 +162,11 @@ browser. A session closes on logout or after 30 idle minutes.
 | `REDISH_DASHBOARD_TARGETS` | `localhost:6379,127.0.0.1:6379` | Servers a login may connect to: comma-separated `host:port`, or `*` for any. `docker/compose.yaml` sets `redish:6379`. |
 | `REDISH_DASHBOARD_IDLE_MINUTES` | `30` | Idle time before a session closes. |
 | `REDISH_DASHBOARD_SECURE_COOKIES` | `false` | Set to `true` when the dashboard is served over HTTPS. |
+
+The dashboard is available in English, Spanish, Portuguese, French, Italian, German, Chinese, Arabic, Russian, Malay,
+Hindi, and Japanese; pick the language from the globe menu on the login page or in the top bar. The Clients page can
+disconnect a client (`CLIENT KILL ID`), which needs `@admin` permission on the server. See
+[dashboard/I18N.md](dashboard/I18N.md) for how translations are organized and checked.
 
 ## Observability
 

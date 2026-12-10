@@ -1,9 +1,14 @@
 import { useState, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
+import { useLocale } from '../i18n';
+import { errorText } from '../i18n/errors';
+import IconButton from '../components/IconButton';
+import PageHeader from '../components/PageHeader';
 import './Console.css';
 
 export default function Console() {
   const { api } = useApp();
+  const { t } = useLocale();
   const [command, setCommand] = useState('');
   const [history, setHistory] = useState([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
@@ -51,7 +56,7 @@ export default function Console() {
     } catch (err) {
       setHistory((prev) => [
         ...prev,
-        { type: 'error', content: err.message, timestamp: new Date() },
+        { type: 'error', content: errorText(t, err), timestamp: new Date() },
       ]);
     }
 
@@ -122,22 +127,15 @@ export default function Console() {
 
   return (
     <div className="console-view">
-      <div className="page-header">
-        <h1 className="page-title">Console</h1>
-        <div className="page-actions">
-          <button className="btn btn-secondary btn-sm" onClick={clearHistory}>
-            Clear
-          </button>
-        </div>
-      </div>
+      <PageHeader title={t('console.title')} subtitle={t('console.subtitle')}>
+        <IconButton icon="eraser" label={t('console.clearTooltip')} onClick={clearHistory} />
+      </PageHeader>
 
       <div className="console-container">
-        <div className="console-output" ref={outputRef}>
-          <div className="console-welcome">
-            <p>Welcome to Redish Console</p>
-            <p className="text-muted">
-              Type Redis commands below. Use ↑/↓ to navigate history. Ctrl+L to clear.
-            </p>
+        <div className="console-output" ref={outputRef} dir="ltr" aria-live="polite">
+          <div className="console-welcome" dir="auto">
+            <p>{t('console.welcome')}</p>
+            <p className="text-muted">{t('console.help')}</p>
           </div>
 
           {history.map((entry, index) => (
@@ -158,7 +156,7 @@ export default function Console() {
           ))}
         </div>
 
-        <div className="console-input-container">
+        <div className="console-input-container" dir="ltr">
           <span className="console-prompt">&gt;</span>
           <input
             ref={inputRef}
@@ -167,7 +165,9 @@ export default function Console() {
             value={command}
             onChange={(e) => setCommand(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Enter Redis command..."
+            placeholder={t('console.placeholder')}
+            aria-label={t('console.inputLabel')}
+            data-tip={t('console.inputTooltip')}
             autoComplete="off"
             autoCorrect="off"
             autoCapitalize="off"
@@ -177,7 +177,7 @@ export default function Console() {
       </div>
 
       <div className="console-hints">
-        <h4>Common Commands</h4>
+        <h4>{t('console.common')}</h4>
         <div className="hints-grid">
           <HintButton command="PING" onClick={executeCommand} />
           <HintButton command="INFO" onClick={executeCommand} />
@@ -194,11 +194,13 @@ export default function Console() {
 }
 
 function HintButton({ command, onClick }) {
+  const { t } = useLocale();
   return (
     <button
-      className="hint-btn"
+      className="hint-btn mono"
       onClick={() => onClick(command)}
-      title={`Run ${command}`}
+      data-tip={t(command === 'FLUSHDB' ? 'console.runDangerTooltip' : 'console.runTooltip', { command })}
+      dir="ltr"
     >
       {command}
     </button>

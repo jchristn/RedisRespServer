@@ -4,7 +4,7 @@
   left: 0;
   right: 0;
   bottom: 0;
-  background-color: rgba(0, 0, 0, 0.5);
+  background-color: rgba(0, 0, 0, 0.6);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -13,9 +13,10 @@
 }
 
 .modal {
-  background-color: var(--bg-primary);
+  background-color: var(--surface-raised);
+  border: 1px solid var(--border-strong);
   border-radius: 12px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--shadow-pop);
   width: 100%;
   max-width: 500px;
   max-height: 90vh;

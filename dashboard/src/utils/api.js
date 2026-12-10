@@ -1,3 +1,5 @@
+import { acceptLanguage } from '../i18n';
+
 /**
  * Redis Dashboard API Client
  *
@@ -13,6 +15,7 @@ async function call(endpoint, options = {}) {
     ...options,
     headers: {
       'Content-Type': 'application/json',
+      'Accept-Language': acceptLanguage(),
       ...options.headers,
     },
   });
@@ -22,11 +25,26 @@ async function call(endpoint, options = {}) {
   return { response, data };
 }
 
-export class SessionExpiredError extends Error {
+// An error from the backend: `code` is stable (the UI localizes it, see errorText in i18n/errors.js), `message` is
+// the backend's English text or the Redis server's own reply, `params` fills the localized message.
+export class ApiError extends Error {
+  constructor(code, message, params) {
+    super(message || code);
+    this.name = 'ApiError';
+    this.code = code || 'SERVER_ERROR';
+    this.params = params || {};
+  }
+}
+
+export class SessionExpiredError extends ApiError {
   constructor(message) {
-    super(message || 'Session expired. Log in again.');
+    super('SESSION_EXPIRED', message);
     this.name = 'SessionExpiredError';
   }
+}
+
+function toApiError(data) {
+  return new ApiError(data.code, data.error, data.params);
 }
 
 // Logs in to a server; resolves to { connection, user } or rejects with the server's error (NOAUTH, WRONGPASS).
@@ -35,7 +53,8 @@ export async function login(connection, username, password) {
     method: 'POST',
     body: JSON.stringify({ connection, username: username || undefined, password: password || undefined }),
   });
-  if (data && data.error) throw new Error(data.error);
+  if (data && data.error) throw toApiError(data);
+  if (!data) throw new ApiError('NETWORK');
   return data;
 }
 
@@ -88,13 +107,13 @@ export class RedisApi {
 
       // Handle error responses
       if (data && typeof data === 'object' && data.error) {
-        throw new Error(data.error);
+        throw toApiError(data);
       }
 
       return data;
     } catch (error) {
-      if (error.message === 'Failed to fetch') {
-        throw new Error('Unable to connect to dashboard server');
+      if (error instanceof TypeError) {
+        throw new ApiError('NETWORK', error.message);
       }
       throw error;
     }
@@ -299,6 +318,10 @@ export class RedisApi {
     return this.request('/clients');
   }
 
+  async killClient(id) {
+    return this.request(`/clients/${encodeURIComponent(id)}/kill`, { method: 'POST' });
+  }
+
   // CLI / Raw Command Execution
   async executeCommand(command) {
     return this.request('/command', {
@@ -325,45 +348,12 @@ export class RedisApi {
       case 'json':
         return this.getJson(key);
       default:
-        throw new Error(`Unknown type: ${type}`);
+        throw new ApiError('UNKNOWN_TYPE', `Unknown type: ${type}`, { type });
     }
   }
 }
 
-// Utility functions
-export function formatBytes(bytes) {
-  if (bytes === 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-}
-
-export function formatNumber(num) {
-  if (num === null || num === undefined) return 'N/A';
-  return num.toLocaleString();
-}
-
-export function formatUptime(seconds) {
-  if (!seconds) return 'N/A';
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  const secs = seconds % 60;
-
-  const parts = [];
-  if (days > 0) parts.push(`${days}d`);
-  if (hours > 0) parts.push(`${hours}h`);
-  if (minutes > 0) parts.push(`${minutes}m`);
-  if (secs > 0 || parts.length === 0) parts.push(`${secs}s`);
-
-  return parts.join(' ');
-}
-
-export function formatDate(date) {
-  if (!date) return 'N/A';
-  return new Date(date).toLocaleString();
-}
+// Display formatting lives in i18n/format.js (locale-aware).
 
 export function getTypeColor(type) {
   const colors = {
@@ -393,9 +383,9 @@ export function parseRedisInfo(infoString) {
       currentSection = line.substring(1).trim().toLowerCase();
       sections[currentSection] = {};
     } else if (line.includes(':')) {
-      const [key, value] = line.split(':');
+      const colon = line.indexOf(':');
       if (!sections[currentSection]) sections[currentSection] = {};
-      sections[currentSection][key.trim()] = value.trim();
+      sections[currentSection][line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
     }
   });
 

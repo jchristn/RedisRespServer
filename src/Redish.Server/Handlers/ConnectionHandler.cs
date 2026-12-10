@@ -220,6 +220,9 @@ namespace Redish.Server.Handlers
                 case "LIST":
                     return HandleClientListCommand();
 
+                case "KILL":
+                    return HandleClientKillCommand(commandArgs, clientGuid);
+
                 case "INFO":
                     return HandleClientInfoCommand(clientGuid);
 
@@ -378,6 +381,96 @@ namespace Redish.Server.Handlers
             }
 
             return true;
+        }
+
+        // CLIENT KILL ip:port (old form: +OK or an error), or CLIENT KILL <filter> <value> ... (new form: the number of
+        // clients closed). Filters: ID, ADDR, USER, MAXAGE, SKIPME (default yes). A client that kills itself is closed
+        // once its replies are written.
+        private string HandleClientKillCommand(string[] commandArgs, Guid clientGuid)
+        {
+            if (commandArgs.Length == 3)
+            {
+                string address = commandArgs[2];
+                foreach (KeyValuePair<Guid, ClientInfo> kvp in _ClientInfos)
+                {
+                    if (!string.Equals(AddressOf(kvp.Key), address, StringComparison.Ordinal)) continue;
+                    KillClient(kvp.Key, kvp.Value, clientGuid);
+                    _Logging.Debug(_Header + $"executed: CLIENT KILL {address} -> OK");
+                    return "+OK\r\n";
+                }
+
+                return "-ERR No such client\r\n";
+            }
+
+            if ((commandArgs.Length - 2) % 2 != 0) return "-ERR syntax error\r\n";
+
+            long? id = null;
+            string? addr = null;
+            string? user = null;
+            long? maxAge = null;
+            bool skipMe = true;
+            for (int i = 2; i < commandArgs.Length; i += 2)
+            {
+                string filter = commandArgs[i].ToUpperInvariant();
+                string value = commandArgs[i + 1];
+                switch (filter)
+                {
+                    case "ID":
+                        if (!long.TryParse(value, out long parsedId) || parsedId <= 0) return "-ERR client-id should be greater than 0\r\n";
+                        id = parsedId;
+                        break;
+                    case "ADDR":
+                        addr = value;
+                        break;
+                    case "USER":
+                        user = value;
+                        break;
+                    case "MAXAGE":
+                        if (!long.TryParse(value, out long parsedAge)) return "-ERR value is not an integer or out of range\r\n";
+                        maxAge = parsedAge;
+                        break;
+                    case "SKIPME":
+                        string yesNo = value.ToLowerInvariant();
+                        if (yesNo != "yes" && yesNo != "no") return "-ERR syntax error\r\n";
+                        skipMe = yesNo == "yes";
+                        break;
+                    default:
+                        return "-ERR syntax error\r\n";
+                }
+            }
+
+            int killed = 0;
+            foreach (KeyValuePair<Guid, ClientInfo> kvp in _ClientInfos)
+            {
+                ClientInfo candidate = kvp.Value;
+                if (skipMe && kvp.Key == clientGuid) continue;
+                if (id != null && candidate.ClientId != id.Value) continue;
+                if (addr != null && !string.Equals(AddressOf(kvp.Key), addr, StringComparison.Ordinal)) continue;
+                if (user != null && !string.Equals(candidate.User?.Name ?? "default", user, StringComparison.Ordinal)) continue;
+                if (maxAge != null && (long)(DateTime.UtcNow - candidate.ConnectedAt).TotalSeconds < maxAge.Value) continue;
+                KillClient(kvp.Key, candidate, clientGuid);
+                killed++;
+            }
+
+            _Logging.Debug(_Header + $"executed: CLIENT KILL -> {killed}");
+            return $":{killed}\r\n";
+        }
+
+        private void KillClient(Guid target, ClientInfo info, Guid caller)
+        {
+            if (target == caller)
+            {
+                info.CloseAfterReplies = true;
+                return;
+            }
+
+            _Resp.Listener.DisconnectClientByGuid(target, "client kill");
+        }
+
+        private string AddressOf(Guid clientGuid)
+        {
+            RedisResp.ClientInfo? respClientInfo = _Resp.Listener.RetrieveClientByGuid(clientGuid);
+            return respClientInfo?.RemoteEndPoint?.ToString() ?? "unknown:0";
         }
 
         private string HandleClientListCommand()

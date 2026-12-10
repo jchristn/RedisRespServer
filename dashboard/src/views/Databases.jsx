@@ -1,16 +1,35 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
-import { formatNumber } from '../utils/api';
+import { useLocale } from '../i18n';
+import { errorText } from '../i18n/errors';
+import { formatNumber } from '../i18n/format';
+import ConfirmDialog from '../components/ConfirmDialog';
+import IconButton from '../components/IconButton';
+import PageHeader from '../components/PageHeader';
+import Icon from '../components/Icon';
 import './Databases.css';
+
+// Keyspace lines look like db0:keys=123,expires=45,avg_ttl=6789
+export function parseKeyspace(info) {
+  const result = {};
+  const text = typeof info === 'string' ? info : '';
+  for (const match of text.matchAll(/db(\d+):keys=(\d+)(?:,expires=(\d+))?/g)) {
+    result[Number(match[1])] = { keys: Number(match[2]) || 0, expires: Number(match[3]) || 0 };
+  }
+  return result;
+}
 
 export default function Databases() {
   const { api, selectedDb, selectDatabase } = useApp();
+  const { t, intlLocale } = useLocale();
   const navigate = useNavigate();
   const [databases, setDatabases] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [dbCount, setDbCount] = useState(16);
+  const [pendingFlush, setPendingFlush] = useState(null);
+  const [notice, setNotice] = useState(null);
 
   const loadDatabases = useCallback(async () => {
     if (!api) return;
@@ -18,74 +37,23 @@ export default function Databases() {
     setError(null);
 
     try {
-      // Try to get the configured number of databases
-      let configuredDbs = 16;
+      let configured = 16;
       try {
         const config = await api.executeCommand('CONFIG GET databases');
-        if (Array.isArray(config) && config.length >= 2) {
-          configuredDbs = parseInt(config[1]) || 16;
-        } else if (config?.databases) {
-          configuredDbs = parseInt(config.databases) || 16;
-        }
+        if (Array.isArray(config) && config.length >= 2) configured = parseInt(config[1], 10) || 16;
       } catch {
-        // Fall back to default if CONFIG is not available
+        // CONFIG may be refused; Redis and Redish both default to 16
       }
-      setDbCount(configuredDbs);
+      setDbCount(configured);
 
-      // Get keyspace info which contains key counts per database
-      const info = await api.getInfo('keyspace').catch(() => null);
-
-      // Parse keyspace info - format is like: db0:keys=123,expires=45,avg_ttl=6789
-      const keyspaceData = {};
-      if (info) {
-        const infoStr = typeof info === 'string' ? info : JSON.stringify(info);
-        const dbMatches = infoStr.matchAll(/db(\d+):keys=(\d+)(?:,expires=(\d+))?/g);
-        for (const match of dbMatches) {
-          const dbNum = parseInt(match[1]);
-          keyspaceData[dbNum] = {
-            keys: parseInt(match[2]) || 0,
-            expires: parseInt(match[3]) || 0,
-          };
-        }
-
-        // Also try parsing if it's already an object
-        if (typeof info === 'object') {
-          for (const [key, value] of Object.entries(info)) {
-            const dbMatch = key.match(/^db(\d+)$/);
-            if (dbMatch) {
-              const dbNum = parseInt(dbMatch[1]);
-              if (typeof value === 'string') {
-                const keysMatch = value.match(/keys=(\d+)/);
-                const expiresMatch = value.match(/expires=(\d+)/);
-                keyspaceData[dbNum] = {
-                  keys: keysMatch ? parseInt(keysMatch[1]) : 0,
-                  expires: expiresMatch ? parseInt(expiresMatch[1]) : 0,
-                };
-              } else if (typeof value === 'object') {
-                keyspaceData[dbNum] = {
-                  keys: value.keys || 0,
-                  expires: value.expires || 0,
-                };
-              }
-            }
-          }
-        }
+      const keyspace = parseKeyspace(await api.getInfo('keyspace').catch(() => ''));
+      const list = [];
+      for (let i = 0; i < configured; i++) {
+        list.push({ index: i, keys: keyspace[i]?.keys || 0, expires: keyspace[i]?.expires || 0 });
       }
-
-      // Build database list
-      const dbList = [];
-      for (let i = 0; i < configuredDbs; i++) {
-        dbList.push({
-          index: i,
-          name: `DB${i}`,
-          keys: keyspaceData[i]?.keys || 0,
-          expires: keyspaceData[i]?.expires || 0,
-          hasData: keyspaceData[i] !== undefined,
-        });
-      }
-      setDatabases(dbList);
+      setDatabases(list);
     } catch (err) {
-      setError(err?.message || String(err) || 'An error occurred');
+      setError(err);
     } finally {
       setLoading(false);
     }
@@ -95,144 +63,124 @@ export default function Databases() {
     loadDatabases();
   }, [loadDatabases]);
 
-  const handleSelectDatabase = async (dbIndex) => {
-    await selectDatabase(dbIndex);
-  };
-
-  const handleSelectAndBrowse = async (dbIndex) => {
-    await selectDatabase(dbIndex);
+  const browse = async (index) => {
+    await selectDatabase(index);
     navigate('/keys');
   };
 
-  const handleFlushDatabase = async (dbIndex) => {
-    const dbName = `DB${dbIndex}`;
-    if (!confirm(`Are you sure you want to flush ${dbName}? This will delete ALL keys in this database.`)) {
-      return;
-    }
-
+  const flush = async () => {
+    const index = pendingFlush;
     try {
-      // Select the database first, then flush it
-      await api.selectDatabase(dbIndex);
+      await api.selectDatabase(index);
       await api.flushDatabase();
-      // Refresh the list
+      await api.selectDatabase(selectedDb);
+      setNotice({ kind: 'success', text: t('databases.flushed', { db: index }) });
       loadDatabases();
     } catch (err) {
-      alert(`Failed to flush database: ${err.message}`);
+      setNotice({ kind: 'error', text: t('databases.flushFailed', { error: errorText(t, err) }) });
     }
+    setPendingFlush(null);
   };
 
+  const n = (v) => formatNumber(intlLocale, v);
   const totalKeys = databases.reduce((sum, db) => sum + db.keys, 0);
-  const usedDatabases = databases.filter(db => db.keys > 0).length;
+  const used = databases.filter((db) => db.keys > 0).length;
 
-  if (loading) {
-    return (
-      <div className="loading">
-        <div className="loading-spinner"></div>
-        <span>Loading databases...</span>
-      </div>
-    );
+  if (loading && databases.length === 0) {
+    return <div className="loading" role="status"><div className="loading-spinner"></div><span>{t('databases.loading')}</span></div>;
   }
 
   if (error) {
     return (
       <div className="empty-state">
-        <span className="empty-state-icon">&#9888;&#65039;</span>
-        <h3 className="empty-state-title">Error loading databases</h3>
-        <p className="empty-state-description">{error}</p>
-        <button className="btn btn-primary mt-4" onClick={loadDatabases}>
-          Retry
-        </button>
+        <Icon name="warning" size={32} className="empty-state-icon" />
+        <h3 className="empty-state-title">{t('common.loadFailed')}</h3>
+        <p className="empty-state-description">{errorText(t, error)}</p>
+        <button className="btn btn-primary mt-4" onClick={loadDatabases} data-tip={t('common.retryTooltip')}>{t('common.retry')}</button>
       </div>
     );
   }
 
   return (
     <div className="databases-view">
-      <div className="page-header">
-        <h1 className="page-title">Databases</h1>
-        <div className="page-actions">
-          <button className="btn btn-secondary btn-sm" onClick={loadDatabases}>
-            Refresh
-          </button>
-        </div>
-      </div>
+      <PageHeader title={t('databases.title')} subtitle={t('databases.subtitle', { max: dbCount - 1 })}>
+        <IconButton icon="refresh" label={t('common.refresh')} onClick={loadDatabases} spin={loading} />
+      </PageHeader>
 
-      <div className="databases-summary">
-        <div className="summary-card">
-          <div className="summary-value">{dbCount}</div>
-          <div className="summary-label">Configured</div>
+      {notice && (
+        <div className={`notice notice-${notice.kind}`} role="status">
+          <span>{notice.text}</span>
+          <IconButton icon="close" size={14} label={t('common.dismiss')} onClick={() => setNotice(null)} />
         </div>
-        <div className="summary-card">
-          <div className="summary-value">{usedDatabases}</div>
-          <div className="summary-label">In Use</div>
-        </div>
-        <div className="summary-card">
-          <div className="summary-value">{formatNumber(totalKeys)}</div>
-          <div className="summary-label">Total Keys</div>
-        </div>
-      </div>
+      )}
 
-      <div className="databases-info">
-        <p className="text-muted">
-          Redis databases are numbered namespaces (0 to {dbCount - 1}).
-          They cannot be created or deleted dynamically - the count is configured at server startup.
-        </p>
+      <div className="metric-grid databases-summary">
+        <div className="metric-card" data-tip={t('databases.configuredTooltip')}>
+          <div className="metric-label">{t('databases.configured')}</div>
+          <div className="metric-value">{n(dbCount)}</div>
+        </div>
+        <div className="metric-card" data-tip={t('databases.inUseTooltip')}>
+          <div className="metric-label">{t('databases.inUse')}</div>
+          <div className="metric-value">{n(used)}</div>
+        </div>
+        <div className="metric-card" data-tip={t('databases.totalKeysTooltip')}>
+          <div className="metric-label">{t('databases.totalKeys')}</div>
+          <div className="metric-value">{n(totalKeys)}</div>
+        </div>
       </div>
 
       <div className="databases-grid">
         {databases.map((db) => (
-          <div
-            key={db.index}
-            className={`database-card ${selectedDb === db.index ? 'selected' : ''} ${db.keys > 0 ? 'has-data' : ''}`}
-          >
+          <div key={db.index} className={`database-card ${selectedDb === db.index ? 'selected' : ''} ${db.keys > 0 ? 'has-data' : ''}`}>
             <div className="database-header">
-              <span className="database-name">{db.name}</span>
+              <span className="database-name">{t('common.dbName', { db: db.index })}</span>
               {selectedDb === db.index && (
-                <span className="database-badge">Current</span>
+                <span className="database-badge" data-tip={t('databases.currentTooltip')}>{t('databases.current')}</span>
               )}
             </div>
 
             <div className="database-stats">
-              <div className="database-stat">
-                <span className="stat-value">{formatNumber(db.keys)}</span>
-                <span className="stat-label">keys</span>
+              <div className="database-stat" data-tip={t('databases.keysTooltip')}>
+                <span className="stat-value">{n(db.keys)}</span>
+                <span className="stat-label">{t('databases.keysLabel', { count: db.keys })}</span>
               </div>
               {db.expires > 0 && (
-                <div className="database-stat">
-                  <span className="stat-value">{formatNumber(db.expires)}</span>
-                  <span className="stat-label">expiring</span>
+                <div className="database-stat" data-tip={t('databases.expiringTooltip')}>
+                  <span className="stat-value">{n(db.expires)}</span>
+                  <span className="stat-label">{t('databases.expiringLabel', { count: db.expires })}</span>
                 </div>
               )}
             </div>
 
             <div className="database-actions">
               {selectedDb !== db.index ? (
-                <button
-                  className="btn btn-primary btn-sm"
-                  onClick={() => handleSelectDatabase(db.index)}
-                >
-                  Select
+                <button className="btn btn-secondary btn-sm" onClick={() => selectDatabase(db.index)} data-tip={t('databases.selectTooltip', { db: db.index })}>
+                  {t('databases.select')}
                 </button>
               ) : (
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => handleSelectAndBrowse(db.index)}
-                >
-                  Browse Keys
-                </button>
+                <span />
               )}
+              <IconButton icon="key" size={16} label={t('databases.browseTooltip', { db: db.index })} onClick={() => browse(db.index)} />
               {db.keys > 0 && (
-                <button
-                  className="btn btn-danger btn-sm"
-                  onClick={() => handleFlushDatabase(db.index)}
-                >
-                  Flush
-                </button>
+                <IconButton icon="eraser" size={16} danger label={t('databases.flushTooltip', { db: db.index })} onClick={() => setPendingFlush(db.index)} />
               )}
             </div>
           </div>
         ))}
       </div>
+
+      <ConfirmDialog
+        isOpen={pendingFlush !== null}
+        title={t('databases.flushTitle', { db: pendingFlush ?? 0 })}
+        message={t('databases.flushMessage', {
+          db: pendingFlush ?? 0,
+          count: databases[pendingFlush]?.keys || 0,
+          formatted: n(databases[pendingFlush]?.keys || 0),
+        })}
+        confirmLabel={t('databases.flushConfirm')}
+        onConfirm={flush}
+        onClose={() => setPendingFlush(null)}
+      />
     </div>
   );
 }

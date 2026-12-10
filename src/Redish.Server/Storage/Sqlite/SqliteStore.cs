@@ -55,6 +55,8 @@ namespace Redish.Server.Storage.Sqlite
         private readonly ConcurrentDictionary<StorageKey, PendingEntry> _Pending = new ConcurrentDictionary<StorageKey, PendingEntry>();
         private readonly Random _Random = new Random();
         private bool _Disposed;
+        private readonly long _CacheMaxBytes;
+        private readonly string _Synchronous;
 
         #endregion
 
@@ -72,6 +74,8 @@ namespace Redish.Server.Storage.Sqlite
         {
             if (settings == null) throw new ArgumentNullException(nameof(settings));
             _Locks = locks ?? throw new ArgumentNullException(nameof(locks));
+            _CacheMaxBytes = settings.CacheMaxBytes;
+            _Synchronous = settings.Synchronous == SqliteSynchronousEnum.Full ? "full" : "normal";
 
             DatabasePath = Path.GetFullPath(settings.DatabaseFile);
             string? directory = Path.GetDirectoryName(DatabasePath);
@@ -585,6 +589,42 @@ namespace Redish.Server.Storage.Sqlite
         }
 
         /// <summary>
+        /// Returns file sizes, cache usage, and the count of uncommitted changes.
+        /// </summary>
+        /// <returns>The statistics.</returns>
+        public SqliteStoreStatistics Statistics()
+        {
+            SqliteStoreStatistics stats = new SqliteStoreStatistics
+            {
+                DatabasePath = DatabasePath,
+                FileBytes = FileLength(DatabasePath),
+                WalBytes = FileLength(DatabasePath + "-wal"),
+                CacheMaxBytes = _CacheMaxBytes,
+                CacheShards = _Caches.Length,
+                PendingWrites = _Pending.Count,
+                Synchronous = _Synchronous
+            };
+
+            foreach (LRUCache<StorageKey, RedisValue> cache in _Caches)
+            {
+                stats.CacheUsedBytes += cache.CurrentMemoryBytes;
+                stats.CacheEntries += cache.Count();
+                stats.CacheHits += cache.HitCount;
+                stats.CacheMisses += cache.MissCount;
+                stats.CacheEvictions += cache.EvictionCount;
+            }
+
+            using (SqliteConnection connection = OpenReader())
+            using (SqliteCommand command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT COUNT(*) FROM keyspace;";
+                stats.StoredKeys = (long)command.ExecuteScalar()!;
+            }
+
+            return stats;
+        }
+
+        /// <summary>
         /// Commits pending changes, then closes the database and releases the lock file.
         /// </summary>
         public void Dispose()
@@ -622,6 +662,19 @@ namespace Redish.Server.Storage.Sqlite
                     existing.Version++;
                     return existing;
                 });
+        }
+
+        private static long FileLength(string path)
+        {
+            try
+            {
+                FileInfo file = new FileInfo(path);
+                return file.Exists ? file.Length : 0;
+            }
+            catch (IOException)
+            {
+                return 0;
+            }
         }
 
         private LRUCache<StorageKey, RedisValue> Shard(StorageKey key)

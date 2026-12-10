@@ -1,7 +1,7 @@
 {
   "name": "redish-dashboard",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "scripts": {
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
@@ -11,7 +11,8 @@
     "start": "npm run dev:server",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "node --test --test-timeout=20000 server/*.test.js"
+    "test": "node --test --test-timeout=20000 server/*.test.js src/i18n/*.test.js scripts/*.test.js",
+    "i18n:check": "node scripts/i18n-check.mjs"
   },
   "dependencies": {
     "@opentelemetry/api": "1.9.1",
@@ -25,9 +26,13 @@
     "@opentelemetry/sdk-trace-base": "2.11.0",
     "@opentelemetry/sdk-trace-node": "2.11.0",
     "express": "^4.21.0",
+    "i18next": "^27.2.11",
+    "i18next-icu": "^2.7.1",
+    "intl-messageformat": "^12.2.1",
     "ioredis": "^5.4.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "react-i18next": "^18.0.3",
     "react-router-dom": "^7.1.0"
   },
   "devDependencies": {

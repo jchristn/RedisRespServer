@@ -72,6 +72,8 @@
         private readonly ConcurrentDictionary<Guid, RespReplyBuffer> _ReplyBuffers = new();
         private readonly DateTime _StartUtc = DateTime.UtcNow;
         private long _NextClientId = 1;
+        private long _CommandsProcessed = 0;
+        private SqliteStore? _SqliteStore;
         private LoggingModule? _Logging;
         private readonly string _Header = "[RedishServer] ";
         private SetHandler _SetHandler;
@@ -138,7 +140,8 @@
             _ConnectionHandler = new ConnectionHandler(_Logging, _Resp, _ClientInfos, _Settings, _Users);
             _AclHandler = new AclHandler(_Logging, _Users);
             _ServerHandler = new ServerHandler(_Logging, _Settings);
-            _ServerInfoHandler = new ServerInfoHandler(_Logging, _Settings, Port, _StartUtc, () => _Storage.Count, db => _Router.Database(db).Count, () => _NextClientId);
+            _ServerInfoHandler = new ServerInfoHandler(_Logging, _Settings, Port, _StartUtc, () => _Storage.Count, db => _Router.Database(db).Count, () => _NextClientId,
+                () => _ClientInfos.Count, () => Interlocked.Read(ref _CommandsProcessed), () => _SqliteStore?.Statistics());
 
             // Requests (multibulk or inline) are executed in order on the connection's read loop. Each reply is
             // appended to the connection's reply buffer, and the buffer is written once per batch of requests read
@@ -441,6 +444,7 @@
                 activityInfo.LastCommand = command;
             }
 
+            Interlocked.Increment(ref _CommandsProcessed);
             CommandInfo? commandInfo = CommandTable.Resolve(commandArgs);
             int database = activityInfo?.SelectedDatabase ?? 0;
             List<string> commandKeys = KeysOf(commandInfo, commandArgs);
@@ -987,6 +991,7 @@
             {
                 case StorageModeEnum.Sqlite:
                     SqliteStore store = new SqliteStore(storage.Sqlite, _Locks);
+                    _SqliteStore = store;
                     _Logging.Info(_Header + $"SQLite storage: {store.DatabasePath} (cache {storage.Sqlite.CacheMaxBytes} bytes in {storage.Sqlite.CacheShards} shards, synchronous {storage.Sqlite.Synchronous})");
                     for (int i = 0; i < databaseCount; i++) databases.Add(new SqliteKeyspace(store, i));
                     return new KeyspaceRouter(databases, store.Commit, store);

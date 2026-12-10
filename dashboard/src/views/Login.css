@@ -5,27 +5,24 @@
   align-items: center;
   justify-content: center;
   padding: 40px 20px;
-  background: var(--bg-secondary);
+  background: var(--bg-app);
 }
 
 .login-header {
   position: fixed;
   top: 16px;
-  right: 16px;
+  inset-inline-end: 16px;
 }
 
-.theme-toggle {
-  font-size: 20px;
-}
 
 .login-card {
-  background: var(--bg-primary);
+  background: var(--surface);
   border: 1px solid var(--border-color);
   border-radius: 16px;
   padding: 40px;
   width: 100%;
   max-width: 420px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-pop);
 }
 
 .login-logo {
@@ -38,7 +35,7 @@
 .logo-icon {
   width: 64px;
   height: 64px;
-  background: linear-gradient(135deg, var(--accent-color), #ff6b5e);
+  background: var(--accent-color);
   color: white;
   font-weight: 700;
   font-size: 32px;

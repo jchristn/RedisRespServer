@@ -79,6 +79,8 @@ namespace Test.Shared
                     RedishScanSuite.Build(),
                     RedishScanSuite.Build(StorageModeEnum.Sqlite),
                     RedishSqliteSuite.Build(),
+                    RedishAdminSuite.Build(),
+                    RedishAdminSuite.Build(StorageModeEnum.Sqlite),
 
                     // Redish.Server platform - telemetry (metrics, spans, sweep job, Radiant host)
                     RedishTelemetrySuite.Build(),

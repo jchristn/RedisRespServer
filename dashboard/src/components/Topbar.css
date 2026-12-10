@@ -1,15 +1,15 @@
 .topbar {
   position: fixed;
   top: 0;
-  left: 0;
-  right: 0;
+  inset-inline: 0;
   height: var(--topbar-height);
-  background-color: var(--bg-secondary);
+  background-color: var(--surface);
   border-bottom: 1px solid var(--border-color);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 20px;
+  gap: 16px;
+  padding: 0 12px 0 16px;
   z-index: 100;
 }
 
@@ -17,40 +17,55 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .topbar-logo {
-  width: 32px;
-  height: 32px;
-  background: linear-gradient(135deg, var(--accent-color), #ff6b5e);
-  color: white;
+  width: 28px;
+  height: 28px;
+  background: var(--accent-color);
+  color: #fff;
   font-weight: 700;
-  font-size: 18px;
+  font-size: 15px;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: 6px;
+  flex-shrink: 0;
 }
 
 .topbar-title {
-  font-size: 18px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--text-primary);
+  white-space: nowrap;
 }
 
-.topbar-info {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.topbar-server {
+.topbar-context {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  min-width: 0;
+  margin-inline-start: 12px;
+  padding-inline-start: 14px;
+  border-inline-start: 1px solid var(--border-color);
+}
+
+.topbar-server {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
   color: var(--text-secondary);
-  font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+  font-family: var(--font-mono);
+}
+
+.topbar-server-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 320px;
 }
 
 .server-indicator {
@@ -58,31 +73,33 @@
   height: 8px;
   background-color: var(--success-color);
   border-radius: 50%;
-  animation: pulse 2s infinite;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 3px rgba(63, 185, 80, 0.18);
 }
 
-@keyframes pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
+.server-db,
+.role-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .server-db {
   background-color: var(--accent-light);
   color: var(--accent-color);
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 600;
+}
+
+.role-chip {
+  background-color: var(--surface-alt);
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
 }
 
 .topbar-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
-}
-
-.topbar-actions a.btn-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
