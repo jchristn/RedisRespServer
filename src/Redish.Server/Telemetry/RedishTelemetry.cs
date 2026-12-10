@@ -69,6 +69,27 @@ namespace Redish.Server.Telemetry
         public const string AuthAttempts = "redish.auth.attempts";
 
         /// <summary>
+        /// Counter of commands refused for authentication or permissions, by <see cref="AttributeReason"/>
+        /// (<c>noauth</c>, <c>noperm</c>). Unit <c>{command}</c>.
+        /// </summary>
+        public const string AuthRejections = "redish.auth.rejections";
+
+        /// <summary>
+        /// Histogram of SQLite commit duration (one commit per batch of requests). Unit <c>s</c>.
+        /// </summary>
+        public const string StorageCommitDuration = "redish.storage.commit.duration";
+
+        /// <summary>
+        /// Histogram of keys written per SQLite commit. Unit <c>{key}</c>.
+        /// </summary>
+        public const string StorageCommitKeys = "redish.storage.commit.keys";
+
+        /// <summary>
+        /// Counter of storage failures, by <see cref="AttributeStorageOperation"/>. Unit <c>{error}</c>.
+        /// </summary>
+        public const string StorageErrors = "redish.storage.errors";
+
+        /// <summary>
         /// Gauge of clients tracked by the server, by negotiated <see cref="AttributeRespProtocol"/>. Unit <c>{client}</c>.
         /// </summary>
         public const string Clients = "redish.clients";
@@ -325,6 +346,31 @@ namespace Redish.Server.Telemetry
         /// Expiration trigger: removed when accessed after its TTL elapsed.
         /// </summary>
         public const string TriggerPassive = "passive";
+
+        /// <summary>
+        /// Attribute: why a command was refused (<see cref="ReasonNoAuth"/>, <see cref="ReasonNoPerm"/>).
+        /// </summary>
+        public const string AttributeReason = "reason";
+
+        /// <summary>
+        /// Attribute: the storage operation that failed (<see cref="StorageOperationCommit"/>).
+        /// </summary>
+        public const string AttributeStorageOperation = "redish.storage.operation";
+
+        /// <summary>
+        /// Refusal reason: the connection has not authenticated.
+        /// </summary>
+        public const string ReasonNoAuth = "noauth";
+
+        /// <summary>
+        /// Refusal reason: the user may not run the command or access a key.
+        /// </summary>
+        public const string ReasonNoPerm = "noperm";
+
+        /// <summary>
+        /// Storage operation: committing pending changes to SQLite.
+        /// </summary>
+        public const string StorageOperationCommit = "commit";
 
         #endregion
 

@@ -2,6 +2,7 @@ namespace Test.Shared.Infrastructure
 {
     using System;
     using System.Collections.Generic;
+    using System.IO;
     using System.Text;
     using System.Threading.Tasks;
     using Redish.Server;
@@ -40,6 +41,14 @@ namespace Test.Shared.Infrastructure
             get { return _Server; }
         }
 
+        /// <summary>
+        /// Gets the settings the server was started with.
+        /// </summary>
+        public ServerSettings Settings
+        {
+            get { return _Settings; }
+        }
+
         #endregion
 
 
@@ -48,6 +57,8 @@ namespace Test.Shared.Infrastructure
         private readonly int _Port;
         private readonly RedishServer _Server;
         private readonly LoggingModule _Logging;
+        private readonly string _OwnedDirectory;
+        private readonly ServerSettings _Settings;
 
         #endregion
 
@@ -60,30 +71,86 @@ namespace Test.Shared.Infrastructure
         /// <param name="port">The port the server was started on.</param>
         /// <param name="server">The server instance.</param>
         /// <param name="logging">The logging module owned by the fixture.</param>
-        private ServerFixture(int port, RedishServer server, LoggingModule logging)
+        /// <param name="ownedDirectory">A temporary directory deleted on dispose, or null.</param>
+        /// <param name="settings">The server settings.</param>
+        private ServerFixture(int port, RedishServer server, LoggingModule logging, string ownedDirectory, ServerSettings settings)
         {
+            _Settings = settings;
             _Port = port;
             _Server = server;
             _Logging = logging;
+            _OwnedDirectory = ownedDirectory;
         }
 
         /// <summary>
         /// Starts a new in-process server on a free port.
         /// </summary>
         /// <returns>A started fixture.</returns>
-        public static async Task<ServerFixture> StartAsync()
+        public static Task<ServerFixture> StartAsync()
         {
-            int port = PortAllocator.GetFreePort();
-            LoggingModule logging = BuildQuietLogging();
+            return StartAsync(StorageModeEnum.Ram, null);
+        }
+
+        /// <summary>
+        /// Starts a new in-process server on a free port with the given storage mode. SQLite storage uses a database
+        /// file in a new temporary directory, deleted when the fixture is disposed.
+        /// </summary>
+        /// <param name="mode">The storage mode.</param>
+        /// <param name="configure">Changes the settings before the server starts, or null.</param>
+        /// <returns>A started fixture.</returns>
+        public static async Task<ServerFixture> StartAsync(StorageModeEnum mode, Action<ServerSettings> configure = null)
+        {
             ServerSettings settings = new ServerSettings
             {
-                Port = port,
+                Port = PortAllocator.GetFreePort(),
                 EnableConsole = false
             };
 
+            string directory = null;
+            settings.Storage.Mode = mode;
+            if (mode == StorageModeEnum.Sqlite)
+            {
+                directory = NewTemporaryDirectory();
+                settings.Storage.Sqlite.DatabaseFile = Path.Combine(directory, "redish.db");
+            }
+
+            if (configure != null) configure(settings);
+            return await StartAsync(settings, directory).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Starts a new in-process server with complete settings (for example a restart over an existing database file).
+        /// </summary>
+        /// <param name="settings">The settings; the port is used as given.</param>
+        /// <param name="ownedDirectory">A directory to delete when the fixture is disposed, or null.</param>
+        /// <returns>A started fixture.</returns>
+        public static async Task<ServerFixture> StartAsync(ServerSettings settings, string ownedDirectory)
+        {
+            LoggingModule logging = BuildQuietLogging();
             RedishServer server = new RedishServer(settings, logging);
             await server.StartAsync().ConfigureAwait(false);
-            return new ServerFixture(port, server, logging);
+            return new ServerFixture(settings.Port, server, logging, ownedDirectory, settings);
+        }
+
+        /// <summary>
+        /// Creates a new empty temporary directory.
+        /// </summary>
+        /// <returns>The directory path.</returns>
+        public static string NewTemporaryDirectory()
+        {
+            string directory = Path.Combine(Path.GetTempPath(), "redish-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            return directory;
+        }
+
+        /// <summary>
+        /// Deletes a temporary directory, ignoring failures.
+        /// </summary>
+        /// <param name="directory">The directory, or null.</param>
+        public static void DeleteDirectory(string directory)
+        {
+            if (string.IsNullOrEmpty(directory)) return;
+            try { Directory.Delete(directory, true); } catch { }
         }
 
         #endregion
@@ -138,6 +205,7 @@ namespace Test.Shared.Infrastructure
         {
             try { _Server.Dispose(); } catch { }
             try { _Logging?.Dispose(); } catch { }
+            DeleteDirectory(_OwnedDirectory);
         }
 
         #endregion

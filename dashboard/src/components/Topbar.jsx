@@ -2,7 +2,7 @@ import { useApp } from '../context/AppContext';
 import './Topbar.css';
 
 export default function Topbar() {
-  const { redisConnection, theme, toggleTheme, disconnect, selectedDb } = useApp();
+  const { redisConnection, user, isConnected, theme, toggleTheme, disconnect, selectedDb } = useApp();
 
   return (
     <header className="topbar">
@@ -12,10 +12,10 @@ export default function Topbar() {
       </div>
 
       <div className="topbar-info">
-        {redisConnection && (
+        {isConnected && (
           <span className="topbar-server">
             <span className="server-indicator"></span>
-            {redisConnection}
+            {user ? `${user}@` : ''}{redisConnection}
             <span className="server-db">DB{selectedDb}</span>
           </span>
         )}
@@ -41,9 +41,9 @@ export default function Topbar() {
         >
           {theme === 'light' ? '🌙' : '☀️'}
         </button>
-        {redisConnection && (
+        {isConnected && (
           <button className="btn btn-secondary btn-sm" onClick={disconnect}>
-            Disconnect
+            Log out
           </button>
         )}
       </div>

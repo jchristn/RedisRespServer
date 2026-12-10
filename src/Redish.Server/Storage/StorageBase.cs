@@ -22,14 +22,25 @@
 #pragma warning disable CS8625 // Cannot convert null literal to non-nullable reference type.
 #pragma warning disable CS8603 // Possible null reference return.
 
-        private readonly Timer _ExpirationTimer;
+        private readonly Timer? _ExpirationTimer;
         private volatile bool _Disposed;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="StorageBase"/> class.
         /// </summary>
-        protected StorageBase()
+        protected StorageBase() : this(true)
         {
+        }
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="StorageBase"/> class.
+        /// </summary>
+        /// <param name="runExpirationSweep">Whether to run the background expiration sweep (false for storage that
+        /// only routes to other storage).</param>
+        protected StorageBase(bool runExpirationSweep)
+        {
+            if (!runExpirationSweep) return;
+
             // Start background timer for cleaning up expired keys
             _ExpirationTimer = new Timer(
                 _ => CleanupExpiredKeysAsync().ConfigureAwait(false),
@@ -161,10 +172,80 @@
             if (string.IsNullOrEmpty(pattern))
                 return GetActiveKeys();
 
-            string regex = ConvertPatternToRegex(pattern);
+            return GetActiveKeys().Where(key => Security.GlobMatcher.IsMatch(pattern, key));
+        }
 
-            return GetActiveKeys()
-                .Where(key => System.Text.RegularExpressions.Regex.IsMatch(key, regex));
+        /// <summary>
+        /// Returns one page of a SCAN over the keyspace.
+        /// </summary>
+        /// <param name="cursor">The cursor: 0 to start, then the previous page's <see cref="ScanPage.NextCursor"/>.</param>
+        /// <param name="count">How many keys to examine (Redis's COUNT hint).</param>
+        /// <returns>The page: up to about <paramref name="count"/> keys (more when keys share a hash), and the next
+        /// cursor, 0 when the scan is complete.</returns>
+        /// <remarks>
+        /// Keys are visited in the order of their <see cref="KeyHash"/>, and a page never splits keys that share a hash,
+        /// so every key present for the whole scan is returned at least once, as Redis guarantees. This default walks
+        /// every key once per page; storage with an index on the hash overrides it.
+        /// </remarks>
+        public virtual ScanPage Scan(ulong cursor, int count)
+        {
+            if (count < 1) count = 10;
+            List<string> keys = GetAllKeys().ToList();
+
+            // Pass 1: the count smallest hashes at or after the cursor (max-heap of size count).
+            PriorityQueue<string, ulong> smallest = new PriorityQueue<string, ulong>(count + 1, Comparer<ulong>.Create((a, b) => b.CompareTo(a)));
+            foreach (string key in keys)
+            {
+                ulong hash = KeyHash.Compute(key);
+                if (hash < cursor) continue;
+                if (smallest.Count < count)
+                {
+                    smallest.Enqueue(key, hash);
+                }
+                else if (smallest.TryPeek(out string? top, out ulong topHash) && hash < topHash)
+                {
+                    smallest.DequeueEnqueue(key, hash);
+                }
+            }
+
+            ScanPage page = new ScanPage();
+            if (smallest.Count == 0) return page;
+            smallest.TryPeek(out string? _, out ulong threshold);
+
+            // Pass 2: every key in [cursor, threshold], so keys sharing the threshold hash are not split.
+            bool more = false;
+            foreach (string key in keys)
+            {
+                ulong hash = KeyHash.Compute(key);
+                if (hash < cursor) continue;
+                if (hash > threshold)
+                {
+                    more = true;
+                    continue;
+                }
+
+                if (TryGetValueForSweep(key, out RedisValue value) && !value.IsExpired) page.Keys.Add(key);
+            }
+
+            page.NextCursor = more ? threshold + 1 : 0;
+            return page;
+        }
+
+        /// <summary>
+        /// Records that a command changed a key's value in place (for example HSET on a cached hash), so storage that
+        /// persists values saves it. Called while the key's lock is held. The default does nothing.
+        /// </summary>
+        /// <param name="key">The key.</param>
+        public virtual void MarkWritten(string key)
+        {
+        }
+
+        /// <summary>
+        /// Saves every change made so far. Storage that persists values writes them before this returns; the default
+        /// does nothing.
+        /// </summary>
+        public virtual void Commit()
+        {
         }
 
         /// <summary>
@@ -538,8 +619,17 @@
             {
                 _Disposed = true;
                 _ExpirationTimer?.Dispose();
-                Clear();
+                ReleaseContents();
             }
+        }
+
+        /// <summary>
+        /// Releases the stored values when the storage is disposed. RAM storage drops its keys; storage whose keys
+        /// outlive the process (SQLite) or belong to other instances (the router) overrides this to keep them.
+        /// </summary>
+        protected virtual void ReleaseContents()
+        {
+            Clear();
         }
 
 #pragma warning restore CS8603 // Possible null reference return.

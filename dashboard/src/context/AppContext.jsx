@@ -1,34 +1,38 @@
-import { createContext, useContext, useState, useEffect, useMemo } from 'react';
-import { RedisApi } from '../utils/api';
+import { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
+import { RedisApi, login, logout, currentSession } from '../utils/api';
 
 const AppContext = createContext(null);
 
+// Only the last server address and preferences are kept in localStorage; credentials live in the backend session.
 const STORAGE_KEYS = {
   REDIS_CONNECTION: 'redish_connection',
   THEME: 'redish_theme',
-  SELECTED_DB: 'redish_selected_db',
 };
 
 export function AppProvider({ children }) {
   const [redisConnection, setRedisConnection] = useState(() =>
     localStorage.getItem(STORAGE_KEYS.REDIS_CONNECTION) || ''
   );
+  const [user, setUser] = useState(null);
   const [theme, setTheme] = useState(() =>
     localStorage.getItem(STORAGE_KEYS.THEME) || 'light'
   );
-  const [selectedDb, setSelectedDb] = useState(() =>
-    parseInt(localStorage.getItem(STORAGE_KEYS.SELECTED_DB) || '0', 10)
-  );
+  const [selectedDb, setSelectedDb] = useState(0);
   const [isConnected, setIsConnected] = useState(false);
-  const [isConnecting, setIsConnecting] = useState(false);
+  const [isConnecting, setIsConnecting] = useState(true);
   const [error, setError] = useState(null);
   const [serverInfo, setServerInfo] = useState(null);
 
-  // Create API instance when connection changes
-  const api = useMemo(() => {
-    if (!redisConnection) return null;
-    return new RedisApi(redisConnection);
-  }, [redisConnection]);
+  // A session that expires (idle timeout, backend restart) returns the UI to the login page.
+  const handleExpired = useCallback(() => {
+    setIsConnected(false);
+    setUser(null);
+    setServerInfo(null);
+    setSelectedDb(0);
+    setError('Session expired. Log in again.');
+  }, []);
+
+  const api = useMemo(() => (isConnected ? new RedisApi(handleExpired) : null), [isConnected, handleExpired]);
 
   // Apply theme to document
   useEffect(() => {
@@ -36,49 +40,45 @@ export function AppProvider({ children }) {
     localStorage.setItem(STORAGE_KEYS.THEME, theme);
   }, [theme]);
 
-  // Save connection to localStorage
+  // Resume the session on load when the cookie is still valid.
   useEffect(() => {
-    if (redisConnection) {
-      localStorage.setItem(STORAGE_KEYS.REDIS_CONNECTION, redisConnection);
-    }
-  }, [redisConnection]);
-
-  // Save selected DB to localStorage
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.SELECTED_DB, selectedDb.toString());
-  }, [selectedDb]);
-
-  // Try to reconnect on load if we have a connection
-  useEffect(() => {
-    if (redisConnection && !isConnected && !isConnecting) {
-      validateConnection();
-    }
+    let cancelled = false;
+    (async () => {
+      const session = await currentSession();
+      if (cancelled) return;
+      if (session) {
+        await startSession(session);
+      }
+      setIsConnecting(false);
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const toggleTheme = () => {
     setTheme(prev => prev === 'light' ? 'dark' : 'light');
   };
 
-  const validateConnection = async () => {
-    if (!api) return false;
+  const startSession = async (session) => {
+    setRedisConnection(session.connection);
+    setUser(session.user);
+    localStorage.setItem(STORAGE_KEYS.REDIS_CONNECTION, session.connection);
+    setSelectedDb(0);
+    setIsConnected(true);
+    try {
+      setServerInfo(await new RedisApi(handleExpired).getInfo());
+    } catch {
+      // Server info is optional (the user may not be allowed to run INFO)
+    }
+  };
 
+  const connect = async (connection, username, password) => {
     setIsConnecting(true);
     setError(null);
-
     try {
-      const response = await api.ping();
-      if (response === 'PONG' || response === true) {
-        setIsConnected(true);
-        // Fetch server info after successful connection
-        try {
-          const info = await api.getInfo();
-          setServerInfo(info);
-        } catch {
-          // Server info is optional
-        }
-        return true;
-      }
-      throw new Error('Invalid server response');
+      const session = await login(connection, username, password);
+      await startSession(session);
+      return true;
     } catch (err) {
       setError(err.message);
       setIsConnected(false);
@@ -88,42 +88,12 @@ export function AppProvider({ children }) {
     }
   };
 
-  const connect = async (connection) => {
-    setRedisConnection(connection);
-    const newApi = new RedisApi(connection);
-
-    setIsConnecting(true);
-    setError(null);
-
-    try {
-      const response = await newApi.ping();
-      if (response === 'PONG' || response === true) {
-        setIsConnected(true);
-        // Fetch server info after successful connection
-        try {
-          const info = await newApi.getInfo();
-          setServerInfo(info);
-        } catch {
-          // Server info is optional
-        }
-        return true;
-      }
-      throw new Error('Invalid server response');
-    } catch (err) {
-      setError(err.message);
-      setIsConnected(false);
-      return false;
-    } finally {
-      setIsConnecting(false);
-    }
-  };
-
-  const disconnect = () => {
+  const disconnect = async () => {
+    await logout();
     setIsConnected(false);
-    setRedisConnection('');
+    setUser(null);
     setServerInfo(null);
     setSelectedDb(0);
-    localStorage.removeItem(STORAGE_KEYS.REDIS_CONNECTION);
   };
 
   const selectDatabase = async (db) => {
@@ -150,6 +120,7 @@ export function AppProvider({ children }) {
     // State
     serverUrl: redisConnection, // Keep for backward compatibility
     redisConnection,
+    user,
     theme,
     isConnected,
     isConnecting,

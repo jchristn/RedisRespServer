@@ -7,12 +7,15 @@ export default function Login() {
   const navigate = useNavigate();
   const { connect, isConnecting, error, theme, toggleTheme, redisConnection: savedConnection } = useApp();
   const [connection, setConnection] = useState(savedConnection || 'localhost:6379');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!connection.trim()) return;
 
-    const success = await connect(connection.trim());
+    const success = await connect(connection.trim(), username.trim(), password);
+    setPassword('');
     if (success) {
       navigate('/overview');
     }
@@ -54,7 +57,36 @@ export default function Login() {
               autoFocus
             />
             <p className="form-hint">
-              Enter host:port (e.g., localhost:6379) or redis://host:port
+              Enter host:port (e.g., localhost:6379). Allowed servers are set by REDISH_DASHBOARD_TARGETS.
+            </p>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="username" className="form-label">Username</label>
+            <input
+              type="text"
+              id="username"
+              className="input"
+              placeholder="default"
+              autoComplete="username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+            />
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="password" className="form-label">Password</label>
+            <input
+              type="password"
+              id="password"
+              className="input"
+              placeholder="Leave empty when the server has no password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <p className="form-hint">
+              Sent once to log in; the dashboard keeps it only in its server-side session.
             </p>
           </div>
 

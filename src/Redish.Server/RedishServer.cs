@@ -11,9 +11,12 @@
     using System.Threading;
     using System.Threading.Tasks;
     using RedisResp;
+    using Redish.Server.Commands;
     using Redish.Server.Handlers;
+    using Redish.Server.Security;
     using Redish.Server.Settings;
     using Redish.Server.Storage;
+    using Redish.Server.Storage.Sqlite;
     using Redish.Server.Telemetry;
     using Redish.Server.Utilities;
     using SyslogLogging;
@@ -51,7 +54,7 @@
         /// Gets the current number of keys stored in the database.
         /// </summary>
         /// <value>The count of stored key-value pairs.</value>
-        public int KeyCount => _Storage.GetActiveKeys().Count();
+        public int KeyCount => _Storage.Count;
 
         /// <summary>
         /// Gets the RespInterface instance used by this server.
@@ -62,6 +65,9 @@
         private readonly ServerSettings _Settings;
         private readonly RespInterface _Resp;
         private readonly StorageBase _Storage;
+        private readonly KeyspaceRouter _Router;
+        private readonly KeyLockTable _Locks = new KeyLockTable();
+        private readonly AclUserStore _Users;
         private readonly ConcurrentDictionary<Guid, ClientInfo> _ClientInfos = new();
         private readonly ConcurrentDictionary<Guid, RespReplyBuffer> _ReplyBuffers = new();
         private readonly DateTime _StartUtc = DateTime.UtcNow;
@@ -79,6 +85,7 @@
         private ConnectionHandler _ConnectionHandler;
         private ServerHandler _ServerHandler;
         private ServerInfoHandler _ServerInfoHandler;
+        private AclHandler _AclHandler;
         private readonly ServerTelemetrySource _TelemetrySource;
 
         /// <summary>
@@ -98,8 +105,15 @@
 
             Port = _Settings.Port;
             
-            _Storage = CreateStorage(_Settings.Storage);
-            RespListener listener = new RespListener(_Settings.Port, CreateListenerSettings(_Settings));
+            _Users = new AclUserStore(_Settings.Authentication);
+            _Router = CreateStorage(_Settings);
+            _Storage = _Router;
+
+            // Until a connection authenticates, Redis's limits for unauthenticated clients apply (arrays of at most 10
+            // elements, bulk strings of at most 16384 bytes).
+            RespListenerSettings listenerSettings = CreateListenerSettings(_Settings);
+            listenerSettings.AuthenticationRequired = guid => _ClientInfos.TryGetValue(guid, out ClientInfo info) ? info.User == null : _Users.InitialUser == null;
+            RespListener listener = new RespListener(_Settings.Port, listenerSettings);
             _Resp = new RespInterface(listener);
 
             // Expose state to the observable gauges (keys, clients, build and config facts)
@@ -108,7 +122,7 @@
                 _Settings.RedisCompatibilityVersion,
                 _Settings.DatabaseCount,
                 _StartUtc,
-                () => _Storage.Count,
+                () => TotalKeyCount(),
                 () => _ClientInfos.Values.Select(c => c.RespVersion).ToList());
             RedishInstrumentation.RegisterServer(_TelemetrySource);
 
@@ -121,9 +135,10 @@
             _HashHandler = new HashHandler(_Logging, _Storage);
             _ListHandler = new ListHandler(_Logging, _Storage);
             _KeyHandler = new KeyHandler(_Logging, _Storage);
-            _ConnectionHandler = new ConnectionHandler(_Logging, _Resp, _ClientInfos, _Settings);
+            _ConnectionHandler = new ConnectionHandler(_Logging, _Resp, _ClientInfos, _Settings, _Users);
+            _AclHandler = new AclHandler(_Logging, _Users);
             _ServerHandler = new ServerHandler(_Logging, _Settings);
-            _ServerInfoHandler = new ServerInfoHandler(_Logging, _Settings, Port, _StartUtc, () => KeyCount, () => _NextClientId);
+            _ServerInfoHandler = new ServerInfoHandler(_Logging, _Settings, Port, _StartUtc, () => _Storage.Count, db => _Router.Database(db).Count, () => _NextClientId);
 
             // Requests (multibulk or inline) are executed in order on the connection's read loop. Each reply is
             // appended to the connection's reply buffer, and the buffer is written once per batch of requests read
@@ -210,6 +225,7 @@
         public void Set(string key, string value)
         {
             _StringHandler.Set(key, value);
+            _Storage.Commit();
         }
 
         /// <summary>
@@ -226,7 +242,9 @@
         {
             if (key == null) throw new ArgumentNullException(nameof(key));
 
-            return _Storage.TryRemove(key, out _);
+            bool removed = _Storage.TryRemove(key, out _);
+            _Storage.Commit();
+            return removed;
         }
 
         /// <summary>
@@ -278,6 +296,7 @@
         public void FlushDatabase()
         {
             _Storage.Clear();
+            _Storage.Commit();
         }
 
         /// <summary>
@@ -319,6 +338,21 @@
         private void OnRequestsParsed(object? sender, RespRequestsParsedEventArgs e)
         {
             if (!_ReplyBuffers.TryGetValue(e.ClientGUID, out RespReplyBuffer? buffer) || buffer.Length == 0) return;
+
+            // Changes made by this batch are saved before its replies go out, so an acknowledged write is durable.
+            try
+            {
+                _Storage.Commit();
+            }
+            catch (Exception ex)
+            {
+                buffer.Clear();
+                RedishInstrumentation.ResponseFailed(ex.GetType().Name);
+                _Logging.Warn(_Header + $"storage commit failed; closing client {e.ClientGUID} without replies:{Environment.NewLine}{ex}");
+                _Resp.Listener.DisconnectClientByGuid(e.ClientGUID, "storage commit failed");
+                return;
+            }
+
             try
             {
                 buffer.FlushAsync(e.Client.Stream).AsTask().GetAwaiter().GetResult();
@@ -328,6 +362,11 @@
                 buffer.Clear();
                 RedishInstrumentation.ResponseFailed(ex.GetType().Name);
                 _Logging.Debug(_Header + $"error sending replies to client {e.ClientGUID}: {ex.Message}");
+            }
+
+            if (_ClientInfos.TryGetValue(e.ClientGUID, out ClientInfo client) && client.CloseAfterReplies)
+            {
+                _Resp.Listener.DisconnectClientByGuid(e.ClientGUID, "quit");
             }
         }
 
@@ -354,7 +393,8 @@
                 _ClientInfos[e.GUID] = new ClientInfo
                 {
                     ClientId = clientId,
-                    ConnectedAt = DateTime.UtcNow
+                    ConnectedAt = DateTime.UtcNow,
+                    User = _Users.InitialUser
                 };
             }
         }
@@ -401,6 +441,10 @@
                 activityInfo.LastCommand = command;
             }
 
+            CommandInfo? commandInfo = CommandTable.Resolve(commandArgs);
+            int database = activityInfo?.SelectedDatabase ?? 0;
+            List<string> commandKeys = KeysOf(commandInfo, commandArgs);
+
             // Telemetry: one span per command (child of the library's resp.dispatch span) with execute and respond stages.
             string operation = RedishInstrumentation.NormalizeOperation(command);
             long commandStart = Stopwatch.GetTimestamp();
@@ -415,6 +459,21 @@
 
             try
             {
+                string? refusal = CheckAccess(commandInfo, commandArgs, commandKeys, activityInfo);
+
+                // The command runs against its connection's database, holding the locks of the keys it names, so it is
+                // atomic with respect to other commands on those keys. Whole-database commands lock in storage.
+                using (DatabaseSelection selection = _Router.Select(database))
+                using (KeyLockScope? keyLocks = refusal == null && commandKeys.Count > 0 && commandInfo != null && !commandInfo.IsKeyspaceWide
+                    ? _Locks.Acquire(database, commandKeys)
+                    : null)
+                {
+                if (refusal != null)
+                {
+                    response = refusal;
+                    if (commandInfo == null) outcome = RedishTelemetry.OutcomeUnknownCommand;
+                }
+                else
                 switch (command)
                 {
                     case "PING":
@@ -479,9 +538,13 @@
                     case "DEL":
                         if (commandArgs.Length > 1)
                         {
-                            bool deleted = Delete(commandArgs[1]);
-                            response = FormatBooleanResponse(deleted, clientGuid);
-                            _Logging.Debug(_Header + $"executed: DEL {commandArgs[1]} -> {(deleted ? 1 : 0)}");
+                            long deleted = 0;
+                            for (int i = 1; i < commandArgs.Length; i++)
+                            {
+                                if (_Storage.TryRemove(commandArgs[i], out _)) deleted++;
+                            }
+                            response = $":{deleted}\r\n";
+                            _Logging.Debug(_Header + $"executed: DEL -> {deleted}");
                         }
                         else
                         {
@@ -492,9 +555,13 @@
                     case "EXISTS":
                         if (commandArgs.Length > 1)
                         {
-                            bool exists = Exists(commandArgs[1]);
-                            response = FormatBooleanResponse(exists, clientGuid);
-                            _Logging.Debug(_Header + $"executed: EXISTS {commandArgs[1]} -> {(exists ? 1 : 0)}");
+                            long existing = 0;
+                            for (int i = 1; i < commandArgs.Length; i++)
+                            {
+                                if (Exists(commandArgs[i])) existing++;
+                            }
+                            response = $":{existing}\r\n";
+                            _Logging.Debug(_Header + $"executed: EXISTS -> {existing}");
                         }
                         else
                         {
@@ -511,13 +578,13 @@
                         break;
 
                     case "FLUSHDB":
-                        FlushDatabase();
+                        _Storage.Clear();
                         response = "+OK\r\n";
                         _Logging.Debug(_Header + "executed: FLUSHDB -> OK");
                         break;
 
                     case "AUTH":
-                        response = _ConnectionHandler.HandleAuthCommand(commandArgs);
+                        response = _ConnectionHandler.HandleAuthCommand(commandArgs, clientGuid);
                         break;
 
                     case "INFO":
@@ -577,7 +644,7 @@
                         break;
 
                     case "ACL":
-                        response = _ServerHandler.HandleAclCommand(commandArgs);
+                        response = _AclHandler.HandleAclCommand(commandArgs, activityInfo?.User);
                         break;
 
                     case "MODULE":
@@ -589,26 +656,7 @@
                         break;
 
                     case "SCAN":
-                        string scanCursor = commandArgs.Length > 1 ? commandArgs[1] : "0";
-                        string scanPattern = "*"; // default pattern
-                        
-                        // Parse MATCH parameter if present
-                        for (int i = 2; i < commandArgs.Length - 1; i++)
-                        {
-                            if (commandArgs[i].ToUpperInvariant() == "MATCH")
-                            {
-                                scanPattern = commandArgs[i + 1];
-                                break;
-                            }
-                        }
-                        
-                        string[] scanKeys = Keys(scanPattern);
-                        string scanKeysArray = string.Join("", scanKeys.Select(k => $"${k.Length}\r\n{k}\r\n"));
-                        
-                        // SCAN returns: [new_cursor, [key1, key2, ...]]
-                        // We'll always return cursor "0" to indicate iteration is complete
-                        response = $"*2\r\n$1\r\n0\r\n*{scanKeys.Length}\r\n{scanKeysArray}";
-                        _Logging.Debug(_Header + $"executed: SCAN {scanCursor} MATCH {scanPattern} -> [{string.Join(", ", scanKeys)}]");
+                        response = HandleScanCommand(commandArgs);
                         break;
 
                     case "TYPE":
@@ -786,11 +834,38 @@
                         response = _StreamHandler.HandleXinfoCommand(commandArgs);
                         break;
 
+                    case "QUIT":
+                        response = "+OK\r\n";
+                        if (activityInfo != null) activityInfo.CloseAfterReplies = true;
+                        break;
+
+                    case "RESET":
+                        response = _ConnectionHandler.HandleResetCommand(clientGuid);
+                        break;
+
+                    case "FLUSHALL":
+                        _Router.ClearAll();
+                        response = "+OK\r\n";
+                        _Logging.Debug(_Header + "executed: FLUSHALL -> OK");
+                        break;
+
+                    case "RANDOMKEY":
+                        string? randomKey = _Storage.RandomKey();
+                        response = randomKey != null ? $"${randomKey.Length}\r\n{randomKey}\r\n" : FormatNullResponse(clientGuid);
+                        break;
+
                     default:
-                        response = $"-ERR unknown command '{command}'\r\n";
+                        response = UnknownCommandReply(commandArgs);
                         outcome = RedishTelemetry.OutcomeUnknownCommand;
                         _Logging.Debug(_Header + $"unknown command: {command}");
                         break;
+                }
+
+                // Values changed in place (HSET on a cached hash, for example) are marked so storage saves them.
+                if (refusal == null && commandInfo != null && commandInfo.IsWrite)
+                {
+                    foreach (string key in commandKeys) _Storage.MarkWritten(key);
+                }
                 }
 
                 executeOpen = false;
@@ -902,15 +977,169 @@
             _Logging.Debug(_Header + message);
         }
 
-        private StorageBase CreateStorage(StorageSettings? settings)
+        private KeyspaceRouter CreateStorage(ServerSettings settings)
         {
-            settings = settings ?? new StorageSettings();
-            switch (settings.Mode)
+            StorageSettings storage = settings.Storage ?? new StorageSettings();
+            int databaseCount = Math.Max(1, settings.DatabaseCount);
+            List<StorageBase> databases = new List<StorageBase>(databaseCount);
+
+            switch (storage.Mode)
             {
+                case StorageModeEnum.Sqlite:
+                    SqliteStore store = new SqliteStore(storage.Sqlite, _Locks);
+                    _Logging.Info(_Header + $"SQLite storage: {store.DatabasePath} (cache {storage.Sqlite.CacheMaxBytes} bytes in {storage.Sqlite.CacheShards} shards, synchronous {storage.Sqlite.Synchronous})");
+                    for (int i = 0; i < databaseCount; i++) databases.Add(new SqliteKeyspace(store, i));
+                    return new KeyspaceRouter(databases, store.Commit, store);
+
                 case StorageModeEnum.Ram:
                 default:
                     _Logging.Debug(_Header + "initializing RAM storage");
-                    return new DictionaryStorage();
+                    for (int i = 0; i < databaseCount; i++) databases.Add(new DictionaryStorage());
+                    return new KeyspaceRouter(databases, null, null);
+            }
+        }
+
+        // Redis's text: the name as sent (up to 128 characters) and, when there are any, the first arguments, up to
+        // 128 characters in all.
+        private static string UnknownCommandReply(string[] commandArgs)
+        {
+            string name = commandArgs[0].Length > 128 ? commandArgs[0].Substring(0, 128) : commandArgs[0];
+            StringBuilder args = new StringBuilder();
+            for (int i = 1; i < commandArgs.Length && args.Length < 128; i++)
+            {
+                int room = 128 - args.Length;
+                string arg = commandArgs[i].Length > room ? commandArgs[i].Substring(0, room) : commandArgs[i];
+                args.Append('\'').Append(arg).Append("' ");
+            }
+
+            string suffix = commandArgs.Length > 1 ? ", with args beginning with: " + Sanitize(args.ToString()) : "";
+            return "-ERR unknown command '" + Sanitize(name) + "'" + suffix + "\r\n";
+        }
+
+        // Error replies are one line: Redis replaces CR and LF in them with spaces.
+        private static string Sanitize(string text)
+        {
+            return text.Replace('\r', ' ').Replace('\n', ' ');
+        }
+
+        private long TotalKeyCount()
+        {
+            long total = 0;
+            for (int i = 0; i < _Router.DatabaseCount; i++) total += _Router.Database(i).Count;
+            return total;
+        }
+
+        private static List<string> KeysOf(CommandInfo? info, string[] args)
+        {
+            List<string> keys = new List<string>();
+            if (info == null) return keys;
+            foreach (int index in info.GetKeyIndexes(args.Length)) keys.Add(args[index]);
+            return keys;
+        }
+
+        // Redis's order: unknown command and wrong arity first (the switch reports unknown commands), then
+        // authentication, then command permission, then key permission.
+        private static string? CheckAccess(CommandInfo? info, string[] args, List<string> keys, ClientInfo? client)
+        {
+            // A connection with no state (it should not happen) is treated as unauthenticated.
+            AclUser? user = client?.User;
+
+            // Fail closed: a command without a table entry is unknown, as it is to Redis, so a command added to the
+            // dispatch switch without a CommandTable entry can never bypass authentication or permissions.
+            if (info == null) return UnknownCommandReply(args);
+
+            if (!info.AcceptsArgumentCount(args.Length))
+            {
+                if (info.Name == "auth") RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeInvalidArguments);
+                return $"-ERR wrong number of arguments for '{info.Name}' command\r\n";
+            }
+
+            if (user == null)
+            {
+                if (info.IsNoAuth) return null;
+                RedishInstrumentation.AuthRejected(RedishTelemetry.ReasonNoAuth);
+                return "-NOAUTH Authentication required.\r\n";
+            }
+
+            if (!user.CanRun(info))
+            {
+                RedishInstrumentation.AuthRejected(RedishTelemetry.ReasonNoPerm);
+                return $"-NOPERM User {user.Name} has no permissions to run the '{info.Name}' command\r\n";
+            }
+
+            foreach (string key in keys)
+            {
+                if (!user.CanAccessKey(key))
+                {
+                    RedishInstrumentation.AuthRejected(RedishTelemetry.ReasonNoPerm);
+                    return "-NOPERM No permissions to access a key\r\n";
+                }
+            }
+
+            return null;
+        }
+
+        private string HandleScanCommand(string[] commandArgs)
+        {
+            if (commandArgs.Length < 2) return "-ERR wrong number of arguments for 'scan' command\r\n";
+            if (!ulong.TryParse(commandArgs[1], out ulong cursor)) return "-ERR invalid cursor\r\n";
+
+            string? pattern = null;
+            string? type = null;
+            int count = 10;
+            for (int i = 2; i < commandArgs.Length; i++)
+            {
+                string option = commandArgs[i].ToUpperInvariant();
+                if (i + 1 >= commandArgs.Length) return "-ERR syntax error\r\n";
+                if (option == "MATCH")
+                {
+                    pattern = commandArgs[++i];
+                }
+                else if (option == "COUNT")
+                {
+                    if (!int.TryParse(commandArgs[++i], out count)) return "-ERR value is not an integer or out of range\r\n";
+                    if (count < 1) return "-ERR syntax error\r\n";
+                }
+                else if (option == "TYPE")
+                {
+                    type = commandArgs[++i].ToLowerInvariant();
+                }
+                else
+                {
+                    return "-ERR syntax error\r\n";
+                }
+            }
+
+            ScanPage page = _Storage.Scan(cursor, count);
+            List<string> keys = new List<string>();
+            foreach (string key in page.Keys)
+            {
+                if (pattern != null && !GlobMatcher.IsMatch(pattern, key)) continue;
+                if (type != null && TypeName(_Storage.GetType(key)) != type) continue;
+                keys.Add(key);
+            }
+
+            string next = page.NextCursor.ToString();
+            StringBuilder sb = new StringBuilder();
+            sb.Append("*2\r\n$").Append(next.Length).Append("\r\n").Append(next).Append("\r\n");
+            sb.Append('*').Append(keys.Count).Append("\r\n");
+            foreach (string key in keys) sb.Append('$').Append(key.Length).Append("\r\n").Append(key).Append("\r\n");
+            _Logging.Debug(_Header + $"executed: SCAN {cursor} -> {keys.Count} keys, next {next}");
+            return sb.ToString();
+        }
+
+        private static string? TypeName(RedisValueType? type)
+        {
+            switch (type)
+            {
+                case RedisValueType.String: return "string";
+                case RedisValueType.List: return "list";
+                case RedisValueType.Set: return "set";
+                case RedisValueType.SortedSet: return "zset";
+                case RedisValueType.Hash: return "hash";
+                case RedisValueType.Stream: return "stream";
+                case RedisValueType.Json: return "rejson-rl";
+                default: return null;
             }
         }
 

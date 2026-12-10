@@ -1,6 +1,7 @@
 namespace Test.Shared
 {
     using System.Collections.Generic;
+    using Redish.Server.Settings;
     using Test.Shared.Suites;
     using Touchstone.Core;
 
@@ -65,7 +66,19 @@ namespace Test.Shared
                     // Redish.Server platform - end-to-end command dispatch (integration)
                     ServerCommandSuite.Build(),
                     ServerCommandExtendedSuite.Build(),
+                    ServerCommandSuite.Build(StorageModeEnum.Sqlite),
+                    ServerCommandExtendedSuite.Build(StorageModeEnum.Sqlite),
                     RedishProtocolSuite.Build(),
+                    RedishAuthSuite.Build(),
+                    RedishAuthSettingsSuite.Build(),
+                    RedishCommandTableSuite.Build(),
+                    RedishDatabasesSuite.Build(),
+                    RedishDatabasesSuite.Build(StorageModeEnum.Sqlite),
+                    RedishAtomicitySuite.Build(),
+                    RedishAtomicitySuite.Build(StorageModeEnum.Sqlite),
+                    RedishScanSuite.Build(),
+                    RedishScanSuite.Build(StorageModeEnum.Sqlite),
+                    RedishSqliteSuite.Build(),
 
                     // Redish.Server platform - telemetry (metrics, spans, sweep job, Radiant host)
                     RedishTelemetrySuite.Build(),

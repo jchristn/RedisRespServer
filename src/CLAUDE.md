@@ -60,6 +60,22 @@ The framing rules are normative in `../archive/BUG_FROM_PEPPERX.md` (Redis 8.12.
 the `RespInlineProtocol` suite with the pinned Redis up (`docker compose -f ../docker/compose.test.yaml up -d --wait`)
 so each vector is checked against Redis too.
 
+**Redish.Server project** - the Redis-compatible server built on the library:
+- `RedishServer.cs` - dispatch: for each request, resolve its `Commands/CommandTable` entry, check the argument count,
+  authentication, and permissions (`CheckAccess`, in Redis's order), select the connection's logical database
+  (`Storage/KeyspaceRouter`), lock the keys the command names (`Storage/KeyLockTable`, 4,096 stripes), run the handler,
+  and mark written keys. `OnRequestsParsed` commits storage, then writes the batch's replies.
+- `Commands/CommandTable.cs` - generated from Redis 8.12.1's `COMMAND INFO` (arity, flags, key positions, ACL
+  categories). **Every command added to the dispatch switch needs an entry here** (copy it from `COMMAND INFO` on the
+  pinned Redis); a command without one is answered as unknown. `RedishCommandTable` checks the table against Redis.
+- `Security/` - `AclUserStore` and `AclUser` (users from `redish.json` `Authentication`, Redis ACL rules),
+  `GlobMatcher` (Redis's glob rules). `Handlers/AclHandler.cs` serves `ACL`.
+- `Storage/` - `StorageBase`, `DictionaryStorage` (RAM), and `Sqlite/` (`SqliteStore`: one file, a writer
+  connection, pooled readers, LRU cache shards from the Caching library, pending writes committed per batch;
+  `SqliteKeyspace`: one logical database). Lock order is the store's writer lock, then key stripes: never call
+  `Clear` (FLUSHDB/FLUSHALL) while holding key stripes. Storage `Dispose` never clears SQLite data
+  (`ReleaseContents` is a no-op there).
+
 **Touchstone test projects** - Runner-agnostic test infrastructure:
 - `Test.Shared` - The single source of truth. Defines every test case as a Touchstone `TestSuiteDescriptor`/`TestCaseDescriptor` (no test-framework dependency). Covers the RedisRespServer library (RESP2/RESP3 parsing, negative/malformed input, listener lifecycle, client connections, RespInterface, stress) and the Redish.Server platform (model types, storage engine, and end-to-end command dispatch against an in-process server).
 - `Test.Automated` - Touchstone CLI/console runner over `Test.Shared`.
@@ -91,7 +107,10 @@ The server parses and handles all standard RESP data types:
 - Default listening port is 6379 (Redis standard); integration tests bind to OS-assigned ephemeral ports to avoid collisions
 - Server uses event handlers for different RESP message types - subscribe to specific events based on needs
 - Nullable reference types are disabled in the library and tests
-- `Test.Automated` honours `REDISRESP_TEST_SUITES` (comma-separated suite ids) to run selected suites
+- `Test.Automated` honours `REDISRESP_TEST_SUITES` (comma-separated suite ids) to run selected suites, and
+  `REDISRESP_TEST_REDIS` (`host:port`) to point the Redis-compared suites at a reference Redis other than 127.0.0.1:6391
+- Redish command suites run in both storage modes: `ServerFixture.StartAsync(StorageModeEnum.Sqlite)` uses a temporary
+  database file deleted on dispose, and the SQLite copies of a suite have a `.Sqlite` id suffix
 - Timing and allocation limits in tests apply in Release builds only (`#if DEBUG`); run `dotnet run -c Release --project Test.Automated` before a release
 - Test.Shared sees the library's internals (`InternalsVisibleTo`), for example `ClientInfo.ReceiveBufferBytes`
 - The Touchstone console runner (`Test.Automated`) provides tabular output with per-test timing and a pass/fail summary

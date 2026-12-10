@@ -37,7 +37,8 @@ namespace Redish.Server.Telemetry
             "DECR", "HMSET", "HGETALL", "INCRBYFLOAT", "STRLEN", "GETRANGE", "HSET", "HGET", "HDEL", "HLEN",
             "DBSIZE", "EXPIRE", "PERSIST", "HSCAN", "HEXISTS", "RPUSH", "LPUSH", "RPOP", "LPOP", "LRANGE", "LLEN",
             "SADD", "SREM", "SMEMBERS", "SISMEMBER", "SCARD", "SPOP", "SRANDMEMBER", "ZADD", "ZREM", "ZSCORE",
-            "ZCARD", "ZRANGE", "ZINCRBY", "JSON.SET", "JSON.GET", "JSON.DEL", "XADD", "XRANGE", "XLEN", "XDEL", "XINFO"
+            "ZCARD", "ZRANGE", "ZINCRBY", "JSON.SET", "JSON.GET", "JSON.DEL", "XADD", "XRANGE", "XLEN", "XDEL", "XINFO",
+            "QUIT", "RESET", "FLUSHALL", "RANDOMKEY"
         };
 
         private static readonly HashSet<string> _LookupOperations = new HashSet<string>(StringComparer.Ordinal)
@@ -47,7 +48,7 @@ namespace Redish.Server.Telemetry
 
         private static readonly HashSet<string> _KnownErrorCodes = new HashSet<string>(StringComparer.Ordinal)
         {
-            "ERR", "WRONGTYPE", "WRONGPASS", "NOAUTH", "NOPERM", "EXECABORT", "BUSY", "NOSCRIPT", "READONLY"
+            "ERR", "WRONGTYPE", "WRONGPASS", "NOAUTH", "NOPERM", "NOPROTO", "EXECABORT", "BUSY", "NOSCRIPT", "READONLY"
         };
 
         private static readonly double[] _FastSecondsBuckets = new double[]
@@ -90,6 +91,20 @@ namespace Redish.Server.Telemetry
 
         private static readonly Counter<long> _AuthAttempts = Meter.CreateCounter<long>(
             RedishTelemetry.AuthAttempts, "{attempt}", "AUTH attempts, by outcome.");
+
+        private static readonly Counter<long> _AuthRejections = Meter.CreateCounter<long>(
+            RedishTelemetry.AuthRejections, "{command}", "Commands refused for authentication (noauth) or permissions (noperm).");
+
+        private static readonly Histogram<double> _StorageCommitDuration = Meter.CreateHistogram<double>(
+            RedishTelemetry.StorageCommitDuration, "s", "SQLite commit duration, one commit per batch of requests.", null,
+            new InstrumentAdvice<double> { HistogramBucketBoundaries = _FastSecondsBuckets });
+
+        private static readonly Histogram<long> _StorageCommitKeys = Meter.CreateHistogram<long>(
+            RedishTelemetry.StorageCommitKeys, "{key}", "Keys written per SQLite commit.", null,
+            new InstrumentAdvice<long> { HistogramBucketBoundaries = _SizeBuckets });
+
+        private static readonly Counter<long> _StorageErrors = Meter.CreateCounter<long>(
+            RedishTelemetry.StorageErrors, "{error}", "Storage failures, by operation.");
 
         private static readonly Counter<long> _ExpirationSweeps = Meter.CreateCounter<long>(
             RedishTelemetry.ExpirationSweeps, "{sweep}", "Expiration sweep jobs, by outcome.");
@@ -318,6 +333,26 @@ namespace Redish.Server.Telemetry
         internal static void AuthAttempt(string outcome)
         {
             try { _AuthAttempts.Add(1, new KeyValuePair<string, object?>(RedishTelemetry.AttributeOutcome, outcome)); } catch { }
+        }
+
+        internal static void AuthRejected(string reason)
+        {
+            try { _AuthRejections.Add(1, new KeyValuePair<string, object?>(RedishTelemetry.AttributeReason, reason)); } catch { }
+        }
+
+        internal static void StorageCommitted(int keys, long startTimestamp)
+        {
+            try
+            {
+                _StorageCommitDuration.Record(ElapsedSeconds(startTimestamp));
+                _StorageCommitKeys.Record(keys);
+            }
+            catch { }
+        }
+
+        internal static void StorageError(string operation)
+        {
+            try { _StorageErrors.Add(1, new KeyValuePair<string, object?>(RedishTelemetry.AttributeStorageOperation, operation)); } catch { }
         }
 
         internal static void KeysExpired(long count, string trigger)

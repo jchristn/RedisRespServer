@@ -1,4 +1,4 @@
-namespace Redish.Server.Models
+﻿namespace Redish.Server.Models
 {
     using System;
     using RedisResp;
@@ -60,6 +60,16 @@ namespace Redish.Server.Models
         /// </summary>
         /// <value>The last activity timestamp in UTC.</value>
         public DateTime LastActivityUtc { get; set; } = DateTime.UtcNow;
+
+        /// <summary>
+        /// Gets or sets the authenticated user, or null while the connection has not authenticated.
+        /// </summary>
+        public Redish.Server.Security.AclUser? User { get; set; }
+
+        /// <summary>
+        /// Gets or sets whether the connection closes once its pending replies are written (QUIT).
+        /// </summary>
+        public bool CloseAfterReplies { get; set; }
 
         /// <summary>
         /// Gets or sets the last command executed by this client.

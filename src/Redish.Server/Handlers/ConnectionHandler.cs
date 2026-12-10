@@ -5,6 +5,7 @@ namespace Redish.Server.Handlers
     using System.Collections.Generic;
     using System.Text;
     using RedisResp;
+    using Redish.Server.Security;
     using Redish.Server.Settings;
     using Redish.Server.Telemetry;
     using SyslogLogging;
@@ -30,6 +31,7 @@ namespace Redish.Server.Handlers
         private readonly RespInterface _Resp;
         private readonly ConcurrentDictionary<Guid, ClientInfo> _ClientInfos;
         private readonly ServerSettings _Settings;
+        private readonly AclUserStore _Users;
         private readonly string _Header = "[RedishServer] "; // matches the server so log output is unchanged
 
         #endregion
@@ -44,9 +46,11 @@ namespace Redish.Server.Handlers
         /// <param name="resp">The RESP interface, used for authentication and connection management.</param>
         /// <param name="clientInfos">The per-client connection state, keyed by client GUID.</param>
         /// <param name="settings">The server settings.</param>
+        /// <param name="users">The configured users.</param>
         /// <exception cref="ArgumentNullException">Thrown when any argument is null.</exception>
-        public ConnectionHandler(LoggingModule logging, RespInterface resp, ConcurrentDictionary<Guid, ClientInfo> clientInfos, ServerSettings settings)
+        public ConnectionHandler(LoggingModule logging, RespInterface resp, ConcurrentDictionary<Guid, ClientInfo> clientInfos, ServerSettings settings, AclUserStore users)
         {
+            _Users = users ?? throw new ArgumentNullException(nameof(users));
             _Logging = logging ?? throw new ArgumentNullException(nameof(logging));
             _Resp = resp ?? throw new ArgumentNullException(nameof(resp));
             _ClientInfos = clientInfos ?? throw new ArgumentNullException(nameof(clientInfos));
@@ -59,78 +63,73 @@ namespace Redish.Server.Handlers
         #region Public-Methods
 
         /// <summary>
-        /// Handles the AUTH command.
+        /// Handles the AUTH command, with Redis semantics: <c>AUTH &lt;password&gt;</c> authenticates as <c>default</c>,
+        /// <c>AUTH &lt;user&gt; &lt;password&gt;</c> as the named user.
         /// </summary>
+        /// <remarks>
+        /// When <see cref="RespInterface.Authenticate"/> is set (an embedding host's callback), it decides whether the
+        /// password is right instead of the configured passwords; a user it approves that is not configured gets every
+        /// permission.
+        /// </remarks>
         /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="clientGuid">The GUID of the client that issued the command.</param>
         /// <returns>The RESP-encoded reply.</returns>
-        public string HandleAuthCommand(string[] commandArgs)
+        public string HandleAuthCommand(string[] commandArgs, Guid clientGuid)
         {
-            // Redis AUTH command can have 1 or 2 arguments:
-            // AUTH password (for default user)
-            // AUTH username password (for specific user)
-            
-            if (commandArgs.Length == 2)
-            {
-                // AUTH password (default user authentication)
-                string password = commandArgs[1];
-                
-                // Use RespInterface.Authenticate if set, otherwise allow by default
-                if (_Resp.Authenticate != null)
-                {
-                    bool authSuccess = _Resp.Authenticate(null, password);
-                    RedishInstrumentation.AuthAttempt(authSuccess ? RedishTelemetry.OutcomeSuccess : RedishTelemetry.OutcomeFailure);
-                    if (authSuccess)
-                    {
-                        _Logging.Debug(_Header + $"executed: AUTH [password] -> OK (authenticated)");
-                        return "+OK\r\n";
-                    }
-                    else
-                    {
-                        _Logging.Debug(_Header + $"executed: AUTH [password] -> WRONGPASS (authentication failed)");
-                        return "-WRONGPASS invalid username-password pair\r\n";
-                    }
-                }
-                else
-                {
-                    RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeNotRequired);
-                    _Logging.Debug(_Header + $"executed: AUTH [password] -> OK (no authentication required)");
-                    return "+OK\r\n";
-                }
-            }
-            else if (commandArgs.Length == 3)
-            {
-                // AUTH username password
-                string username = commandArgs[1];
-                string password = commandArgs[2];
-                
-                // Use RespInterface.Authenticate if set, otherwise allow by default
-                if (_Resp.Authenticate != null)
-                {
-                    bool authSuccess = _Resp.Authenticate(username, password);
-                    RedishInstrumentation.AuthAttempt(authSuccess ? RedishTelemetry.OutcomeSuccess : RedishTelemetry.OutcomeFailure);
-                    if (authSuccess)
-                    {
-                        _Logging.Debug(_Header + $"executed: AUTH {username} [password] -> OK (authenticated)");
-                        return "+OK\r\n";
-                    }
-                    else
-                    {
-                        _Logging.Debug(_Header + $"executed: AUTH {username} [password] -> WRONGPASS (authentication failed)");
-                        return "-WRONGPASS invalid username-password pair\r\n";
-                    }
-                }
-                else
-                {
-                    RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeNotRequired);
-                    _Logging.Debug(_Header + $"executed: AUTH {username} [password] -> OK (no authentication required)");
-                    return "+OK\r\n";
-                }
-            }
-            else
+            if (commandArgs.Length < 2)
             {
                 RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeInvalidArguments);
                 return "-ERR wrong number of arguments for 'auth' command\r\n";
             }
+
+            if (commandArgs.Length > 3)
+            {
+                RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeInvalidArguments);
+                return "-ERR syntax error\r\n";
+            }
+
+            string? username = commandArgs.Length == 3 ? commandArgs[1] : null;
+            string password = commandArgs[commandArgs.Length - 1];
+
+            if (username == null && _Resp.Authenticate == null
+                && _Users.TryGet("default", out AclUser? defaultUser) && defaultUser != null && defaultUser.Enabled && defaultUser.NoPass)
+            {
+                RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeNotRequired);
+                _Logging.Debug(_Header + "executed: AUTH [password] -> ERR (no password configured for default)");
+                return "-ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?\r\n";
+            }
+
+            AclUser? user = Authenticate(username ?? "default", password);
+            if (user == null)
+            {
+                RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeFailure);
+                _Logging.Debug(_Header + "executed: AUTH -> WRONGPASS");
+                return "-WRONGPASS invalid username-password pair or user is disabled.\r\n";
+            }
+
+            if (_ClientInfos.TryGetValue(clientGuid, out ClientInfo clientInfo)) clientInfo.User = user;
+            RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeSuccess);
+            _Logging.Debug(_Header + "executed: AUTH -> OK (" + user.Name + ")");
+            return "+OK\r\n";
+        }
+
+        /// <summary>
+        /// Handles the RESET command: authenticates the connection as it was when it connected (unauthenticated when
+        /// <c>default</c> needs a password), and resets its database, protocol, and name.
+        /// </summary>
+        /// <param name="clientGuid">The GUID of the client that issued the command.</param>
+        /// <returns>The RESP-encoded reply.</returns>
+        public string HandleResetCommand(Guid clientGuid)
+        {
+            if (_ClientInfos.TryGetValue(clientGuid, out ClientInfo clientInfo))
+            {
+                clientInfo.User = _Users.InitialUser;
+                clientInfo.SelectedDatabase = 0;
+                clientInfo.RespVersion = RespVersionEnum.RESP2;
+                clientInfo.Name = null;
+            }
+
+            return "+RESET\r\n";
         }
 
         /// <summary>
@@ -239,60 +238,85 @@ namespace Redish.Server.Handlers
         public string HandleHelloCommand(string[] commandArgs, Guid clientGuid)
         {
             // HELLO [protover [AUTH username password] [SETNAME clientname]]
-            // For basic compatibility, support HELLO without authentication
-            
-            int protocolVersion = 2; // Default to RESP2
-            
-            if (commandArgs.Length > 1 && int.TryParse(commandArgs[1], out int requestedVersion))
+            _ClientInfos.TryGetValue(clientGuid, out ClientInfo clientInfo);
+            int protocolVersion = clientInfo != null && clientInfo.RespVersion == RespVersionEnum.RESP3 ? 3 : 2;
+
+            if (commandArgs.Length > 1)
             {
-                if (requestedVersion == 3)
+                if (!int.TryParse(commandArgs[1], out int requested) || requested < 0)
                 {
-                    protocolVersion = 3;
+                    return "-ERR Protocol version is not an integer or out of range\r\n";
                 }
-                else if (requestedVersion != 2)
+
+                if (requested != 2 && requested != 3) return "-NOPROTO unsupported protocol version\r\n";
+                protocolVersion = requested;
+            }
+
+            string? authUser = null;
+            string? authPassword = null;
+            string? setName = null;
+            for (int i = 2; i < commandArgs.Length; i++)
+            {
+                string option = commandArgs[i].ToUpperInvariant();
+                if (option == "AUTH" && i + 2 < commandArgs.Length)
                 {
-                    return "-NOPROTO unsupported protocol version\r\n";
+                    authUser = commandArgs[i + 1];
+                    authPassword = commandArgs[i + 2];
+                    i += 2;
+                }
+                else if (option == "SETNAME" && i + 1 < commandArgs.Length)
+                {
+                    setName = commandArgs[i + 1];
+                    i += 1;
+                }
+                else
+                {
+                    return "-ERR Syntax error in HELLO option '" + commandArgs[i] + "'\r\n";
                 }
             }
 
-            // Update client info with negotiated RESP version
-            if (_ClientInfos.TryGetValue(clientGuid, out ClientInfo clientInfo))
+            if (setName != null && !IsValidClientName(setName))
+            {
+                return "-ERR Client names cannot contain spaces, newlines or special characters.\r\n";
+            }
+
+            if (authUser != null)
+            {
+                AclUser? user = Authenticate(authUser, authPassword ?? "");
+                if (user == null)
+                {
+                    RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeFailure);
+                    return "-WRONGPASS invalid username-password pair or user is disabled.\r\n";
+                }
+
+                RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeSuccess);
+                if (clientInfo != null) clientInfo.User = user;
+            }
+            else if (clientInfo != null && clientInfo.User == null)
+            {
+                return "-NOAUTH HELLO must be called with the client already authenticated, otherwise the HELLO <proto> AUTH <user> <pass> option can be used to authenticate the client and select the RESP protocol version at the same time\r\n";
+            }
+
+            if (clientInfo != null)
             {
                 clientInfo.RespVersion = (RespVersionEnum)protocolVersion;
-                _Logging.Debug(_Header + $"client {clientGuid} negotiated RESP{protocolVersion}");
+                if (setName != null) clientInfo.Name = setName;
             }
 
-            _Logging.Debug(_Header + $"executed: HELLO -> RESP{protocolVersion} (simplified response)");
-            
-            // Return response format based on negotiated protocol version
-            if (protocolVersion == 3)
-            {
-                // RESP3 format using Map type (% prefix)
-                StringBuilder response = new StringBuilder();
-                response.Append("%7\r\n"); // 7 key-value pairs in map format
-                response.Append("$6\r\nserver\r\n$5\r\nredis\r\n");
-                response.Append("$7\r\nversion\r\n$5\r\n7.0.0\r\n");
-                response.Append("$5\r\nproto\r\n:").Append(protocolVersion).Append("\r\n");
-                response.Append("$2\r\nid\r\n:1\r\n");
-                response.Append("$4\r\nmode\r\n$10\r\nstandalone\r\n");
-                response.Append("$4\r\nrole\r\n$6\r\nmaster\r\n");
-                response.Append("$7\r\nmodules\r\n*0\r\n");
-                return response.ToString();
-            }
-            else
-            {
-                // RESP2 format using Array type (* prefix) - existing format
-                StringBuilder response = new StringBuilder();
-                response.Append("*14\r\n"); // 7 key-value pairs
-                response.Append("$6\r\nserver\r\n$5\r\nredis\r\n");
-                response.Append("$7\r\nversion\r\n$5\r\n7.0.0\r\n");
-                response.Append("$5\r\nproto\r\n:").Append(protocolVersion).Append("\r\n");
-                response.Append("$2\r\nid\r\n:1\r\n");
-                response.Append("$4\r\nmode\r\n$10\r\nstandalone\r\n");
-                response.Append("$4\r\nrole\r\n$6\r\nmaster\r\n");
-                response.Append("$7\r\nmodules\r\n*0\r\n");
-                return response.ToString();
-            }
+            _Logging.Debug(_Header + $"executed: HELLO -> RESP{protocolVersion}");
+
+            string version = _Settings.RedisCompatibilityVersion ?? "7.0.0";
+            long id = clientInfo?.ClientId ?? 0;
+            StringBuilder response = new StringBuilder();
+            response.Append(protocolVersion == 3 ? "%7\r\n" : "*14\r\n");
+            response.Append("$6\r\nserver\r\n$5\r\nredis\r\n");
+            response.Append("$7\r\nversion\r\n$").Append(version.Length).Append("\r\n").Append(version).Append("\r\n");
+            response.Append("$5\r\nproto\r\n:").Append(protocolVersion).Append("\r\n");
+            response.Append("$2\r\nid\r\n:").Append(id).Append("\r\n");
+            response.Append("$4\r\nmode\r\n$10\r\nstandalone\r\n");
+            response.Append("$4\r\nrole\r\n$6\r\nmaster\r\n");
+            response.Append("$7\r\nmodules\r\n*0\r\n");
+            return response.ToString();
         }
 
         /// <summary>
@@ -334,6 +358,27 @@ namespace Redish.Server.Handlers
 
 
         #region Private-Methods
+
+        private AclUser? Authenticate(string username, string password)
+        {
+            if (_Resp.Authenticate == null) return _Users.Authenticate(username, password);
+
+            // An embedding host's callback decides; null user name means the default user, as before.
+            bool approved = _Resp.Authenticate(username == "default" ? null : username, password);
+            if (!approved) return null;
+            if (_Users.TryGet(username, out AclUser? configured) && configured != null) return configured.Enabled ? configured : null;
+            return new AclUser(username, true, true, new List<string>(), new List<string> { "+@all" }, new List<string> { "*" });
+        }
+
+        private static bool IsValidClientName(string name)
+        {
+            foreach (char c in name)
+            {
+                if (c < '!' || c > '~') return false;
+            }
+
+            return true;
+        }
 
         private string HandleClientListCommand()
         {
@@ -377,6 +422,7 @@ namespace Redish.Server.Handlers
                 {
                     sb.Append($"cmd={clientInfo.LastCommand} ");
                 }
+                sb.Append($"user={clientInfo.User?.Name ?? "default"} ");
                 sb.Append('\n');
             }
 
@@ -422,6 +468,7 @@ namespace Redish.Server.Handlers
             {
                 sb.Append($"cmd={clientInfo.LastCommand} ");
             }
+            sb.Append($"user={clientInfo.User?.Name ?? "default"} ");
 
             string result = sb.ToString().TrimEnd();
             _Logging.Debug(_Header + $"executed: CLIENT INFO -> {result}");

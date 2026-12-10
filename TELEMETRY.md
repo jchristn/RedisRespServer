@@ -57,6 +57,7 @@ the data through Prometheus or Grafana instead.
 | `Redish.Server` | Meter and ActivitySource | Redish server | Constants in `Redish.Server.Telemetry.RedishTelemetry` |
 | `redish-server` | Meter | Radiant host (process metrics) | `process.memory.usage`, `process.thread.count`, `process.uptime` |
 | `OpenTelemetry.Instrumentation.Runtime` | Meter | Radiant host | .NET GC, JIT, thread pool, locks, exceptions |
+| `Caching` | Meter | `Caching` library (SQLite read cache) | Collected by the Redish host (metrics only; its spans are not collected). Names in `Caching.CacheTelemetryNames` |
 | `redish-dashboard` | Meter and Tracer | Dashboard backend | Names in `dashboard/server/telemetry.js` (`Names`) |
 
 These names are a public contract: dashboards and alerts depend on them, and they do not change between releases.
@@ -161,13 +162,17 @@ Derive quantiles with `histogram_quantile` in Grafana; nothing is precomputed in
 | `redish.commands` | `redish_commands_total` | Counter | `{command}` | `db_operation_name`, `outcome` | Commands processed. `outcome`: `ok`, `error` (error reply), `exception` (handler threw), `unknown_command`. |
 | `redish.command.duration` | `redish_command_duration_seconds` | Histogram | `s` | `db_operation_name`, `outcome` | End-to-end command latency (execute plus respond). |
 | `redish.command.stage.duration` | `redish_command_stage_duration_seconds` | Histogram | `s` | `redish_stage`, `db_operation_name` | Per-stage latency: `execute` (against storage), `respond` (encoding the reply into the connection's reply buffer; replies to a batch of pipelined requests are written to the socket together once the batch is parsed). |
-| `redish.command.errors` | `redish_command_errors_total` | Counter | `{error}` | `db_operation_name`, `error_type` | Failed commands. `error_type`: reply code (`ERR`, `WRONGTYPE`, `WRONGPASS`, `NOAUTH`, `NOPERM`, `OTHER`, ...) or exception type name. |
+| `redish.command.errors` | `redish_command_errors_total` | Counter | `{error}` | `db_operation_name`, `error_type` | Failed commands. `error_type`: reply code (`ERR`, `WRONGTYPE`, `WRONGPASS`, `NOAUTH`, `NOPERM`, `NOPROTO`, `OTHER`, ...) or exception type name. |
 | `redish.response.size` | `redish_response_size_bytes` | Histogram | `By` | `db_operation_name` | Reply size. |
 | `redish.response.errors` | `redish_response_errors_total` | Counter | `{error}` | `error_type` | Replies not delivered: the exception type of a failed socket write (one per failed batch). `client_gone` is no longer emitted. |
 | `redish.keyspace.lookups` | `redish_keyspace_lookups_total` | Counter | `{lookup}` | `db_operation_name`, `result` | `GET`, `HGET`, `JSON.GET`, `ZSCORE` lookups; `result` is `hit` or `miss`. |
-| `redish.auth.attempts` | `redish_auth_attempts_total` | Counter | `{attempt}` | `outcome` | `success`, `failure`, `not_required`, `invalid_arguments`. |
+| `redish.auth.attempts` | `redish_auth_attempts_total` | Counter | `{attempt}` | `outcome` | `AUTH` and `HELLO ... AUTH`: `success`, `failure` (WRONGPASS: wrong password, unknown or disabled user), `not_required` (`AUTH <password>` while `default` has no password), `invalid_arguments`. |
+| `redish.auth.rejections` | `redish_auth_rejections_total` | Counter | `{command}` | `reason` | Commands refused: `noauth` (connection not authenticated) or `noperm` (the user lacks the command or a key). |
 | `redish.clients` | `redish_clients` | Gauge | `{client}` | `resp_protocol` | Tracked clients by negotiated protocol. |
-| `redish.storage.keys` | `redish_storage_keys` | Gauge | `{key}` | none | Keys in storage, including expired keys not yet swept. |
+| `redish.storage.keys` | `redish_storage_keys` | Gauge | `{key}` | none | Keys in every logical database, including expired keys not yet swept. With SQLite storage, the rows in the database file. |
+| `redish.storage.commit.duration` | `redish_storage_commit_duration_seconds` | Histogram | `s` | none | SQLite storage: one transaction per batch of requests, committed before the batch's replies are written. |
+| `redish.storage.commit.keys` | `redish_storage_commit_keys` | Histogram | `{key}` | none | SQLite storage: keys written (upserted or deleted) per commit. |
+| `redish.storage.errors` | `redish_storage_errors_total` | Counter | `{error}` | `redish_storage_operation` | SQLite storage failures (`commit`). A failed commit discards the batch's replies and closes the client, so no client is told a write succeeded that was not saved. |
 | `redish.expiration.sweeps` | `redish_expiration_sweeps_total` | Counter | `{sweep}` | `outcome` | TTL sweep jobs (every second): `success`, `failure`. |
 | `redish.expiration.sweep.duration` | `redish_expiration_sweep_duration_seconds` | Histogram | `s` | `outcome` | Sweep duration from timer fire to completion. |
 | `redish.expiration.stage.duration` | `redish_expiration_stage_duration_seconds` | Histogram | `s` | `redish_stage`, `outcome` | `queued` (waiting for a pool thread), `snapshot` (copy key list), `evict` (check and remove). |
@@ -180,7 +185,23 @@ Derive quantiles with `histogram_quantile` in Grafana; nothing is precomputed in
 | `redish.config.databases` | `redish_config_databases` | Gauge | `{database}` | none | Configured logical database count. |
 | `redish.uptime` | `redish_uptime_seconds` | Gauge | `s` | none | Seconds since the server started. |
 
-`db_operation_name` is the upper-case command name for the 75 supported commands, or `UNKNOWN`.
+`db_operation_name` is the upper-case command name for the 79 supported commands, or `UNKNOWN`.
+
+### `Caching` (SQLite read cache)
+
+With `Storage.Mode` `Sqlite`, values are cached in RAM by the [Caching](https://www.nuget.org/packages/Caching)
+library's `LRUCache`, one instance per shard (`Storage.Sqlite.CacheShards`), named `redish-sqlite-00`,
+`redish-sqlite-01`, and so on (the `cache_name` label). Query them together with `cache_name=~"redish-sqlite.*"`.
+The series that matter for Redish:
+
+| Prometheus series | Use |
+|---|---|
+| `caching_lookups_total{cache_lookup_result}` | Hit ratio: reads served without a SQLite query. |
+| `caching_memory_usage_bytes`, `caching_memory_limit_bytes` | Estimated bytes cached, against `CacheMaxBytes` (split evenly across shards). |
+| `caching_evictions_total` | Values dropped from RAM to stay under the limit. They remain in SQLite. |
+| `caching_entries` | Values cached. |
+
+The full catalog is in the Caching library's `TELEMETRY.md`.
 
 ### Dashboard backend
 
@@ -190,7 +211,7 @@ Derive quantiles with `histogram_quantile` in Grafana; nothing is precomputed in
 | `redish.dashboard.redis.commands` | `redish_dashboard_redis_commands_total` | Counter | `{command}` | `peer_service`, `db_operation_name`, `outcome` | Integration calls to Redish. `outcome`: `ok` or `error`. |
 | `redish.dashboard.redis.command.duration` | `redish_dashboard_redis_command_duration` | Histogram | `s` | `peer_service`, `db_operation_name`, `outcome` | Round-trip latency to Redish. |
 | `redish.dashboard.redis.errors` | `redish_dashboard_redis_errors_total` | Counter | `{error}` | `peer_service`, `db_operation_name`, `error_type` | Failed calls: reply code, socket code (`ECONNREFUSED`, ...), `connection_closed`, `not_connected`. |
-| `redish.dashboard.redis.connections` | `redish_dashboard_redis_connections` | Gauge | `{connection}` | `peer_service` | Connections held in the backend's pool. |
+| `redish.dashboard.redis.connections` | `redish_dashboard_redis_connections` | Gauge | `{connection}` | `peer_service` | Redis connections held by the backend: one per logged-in browser session. |
 
 `db_operation_name` here is drawn from a fixed command list; anything typed into the console that is not on it becomes `OTHER`.
 
@@ -265,8 +286,8 @@ Grafana is provisioned as code: datasources in `docker/grafana/provisioning/data
 |---|---|---|
 | Redish / Overview | `redish-overview.json` | Is it up? Traffic, error ratio, p95, connections, keys, sweep freshness, build facts, every failure kind, recent error traces, and warning logs. Start here. |
 | Redish / Commands | `redish-commands.json` | Which commands are slow or failing, and whether time goes to `execute` or `respond`. Keyspace hit ratio, reply sizes, undelivered replies, AUTH, clients by protocol. |
-| Redish / Connections and Protocol | `redish-connections.json` | Library layer: open connections, close reasons, lifetimes, bytes, messages by type and protocol, dispatch latency, parse, accept, and dispatch failures. |
-| Redish / Expiration and Storage | `redish-expiration.json` | The background TTL job: freshness, failures, overlap, duration, per-stage p95 (including queue wait), keys expired by trigger, keys scanned, storage size, and logs. |
+| Redish / Connections and Protocol | `redish-connections.json` | Library layer: open connections, close reasons, lifetimes, bytes, messages by type and protocol, dispatch latency, parse, accept, and dispatch failures. Commands refused by authentication (`noauth`, `noperm`). |
+| Redish / Expiration and Storage | `redish-expiration.json` | The background TTL job: freshness, failures, overlap, duration, per-stage p95 (including queue wait), keys expired by trigger, keys scanned, storage size, and logs. With SQLite storage: commit latency, keys per commit, read cache hit ratio, memory, evictions, and storage errors. |
 | Redish / Runtime | `redish-runtime.json` | .NET process: memory, threads, thread-pool queue, GC, allocation rate, lock contention. |
 | Redish / Dashboard Backend | `redish-dashboard-backend.json` | The BFF: requests by route and status, 5xx ratio, p95 by route, and the Redish integration (calls, latency, errors, pool). |
 
@@ -332,6 +353,26 @@ groups:
         expr: sum(increase(redish_auth_attempts_total{outcome="failure"}[5m])) > 20
         annotations: { summary: "Repeated AUTH failures" }
 
+      - alert: RedishAccessRefused
+        expr: sum(increase(redish_auth_rejections_total[5m])) > 100
+        annotations: { summary: "Many commands refused with NOAUTH or NOPERM (a misconfigured client, or probing)" }
+
+      - alert: RedishStorageErrors
+        expr: sum(increase(redish_storage_errors_total[5m])) > 0
+        annotations: { summary: "SQLite commits are failing; affected clients are disconnected without replies" }
+
+      - alert: RedishStorageCommitSlow
+        expr: histogram_quantile(0.99, sum by (le) (rate(redish_storage_commit_duration_seconds_bucket[5m]))) > 0.1
+        for: 10m
+        annotations: { summary: "SQLite p99 commit above 100 ms (slow disk, or Synchronous Full on slow storage)" }
+
+      - alert: RedishReadCacheTooSmall
+        expr: |
+          sum(rate(caching_lookups_total{cache_name=~"redish-sqlite.*",cache_lookup_result="hit"}[15m]))
+            / clamp_min(sum(rate(caching_lookups_total{cache_name=~"redish-sqlite.*"}[15m])), 1e-9) < 0.5
+        for: 30m
+        annotations: { summary: "Under half of reads hit the RAM cache; consider raising Storage.Sqlite.CacheMaxBytes" }
+
       - alert: DashboardBackendRedisErrors
         expr: sum(rate(redish_dashboard_redis_errors_total[5m])) > 0.1
         for: 5m
@@ -343,8 +384,9 @@ groups:
 - Every metric label comes from a small fixed set: RESP types, close reasons, outcomes, stages, the supported
   command list (others become `UNKNOWN` or `OTHER`), error codes, and exception type names. Tests assert that a
   raw command name or a payload never becomes a label.
-- Client GUIDs, client addresses, and argument counts go on spans only. Key names, values, passwords, and
-  connection strings appear nowhere in metrics or spans.
+- Client GUIDs, client addresses, and argument counts go on spans only. Key names, values, passwords, user names,
+  and connection strings appear nowhere in metrics or spans. The dashboard backend redacts credentials from the
+  error messages it returns, and never logs a login request.
 - Instrumentation is best-effort. Every recording call is guarded; a telemetry failure never changes command
   handling. If the Radiant host cannot start, the server keeps running and logs why.
 - With no listener attached, the library and server pay an enabled check per measurement (tests cover this path).

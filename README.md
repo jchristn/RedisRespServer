@@ -58,9 +58,10 @@ cd Redish.Server
 dotnet run
 ```
 
-The server listens on port 6379 and supports 75 commands across strings, hashes, lists, sets, sorted sets, JSON, and
-streams. `redish.json` (read from the working directory, and written with defaults when missing) sets the port, `MaxBulkLength`, `Tls` (a .pfx
-certificate file and password), logging, storage, and telemetry.
+The server listens on port 6379 and supports 79 commands across strings, hashes, lists, sets, sorted sets, JSON, and
+streams, in 16 logical databases. `redish.json` (read from the working directory, and written with defaults when
+missing) sets the port, `MaxBulkLength`, `Tls` (a .pfx certificate file and password), users, storage (RAM or
+SQLite), logging, and telemetry. See [Redish.Server: users and storage](#redishserver-users-and-storage).
 
 ### 2. Using Sample.RedisInterface (Basic Example)
 
@@ -71,6 +72,91 @@ dotnet run
 
 This starts a simple Redis server on port 6379 with basic command support (pass another port as the first
 argument).
+
+## Redish.Server: users and storage
+
+### Users and permissions
+
+Users are declared in the `Authentication` section of `redish.json`, and behave as Redis ACL users. The default
+settings have one user, `default`, with no password, so every connection starts authenticated, as in Redis.
+
+```json
+"Authentication": {
+  "Users": [
+    { "Name": "default", "Passwords": [ "admin-secret" ] },
+    { "Name": "app", "Passwords": [ "app-secret" ], "Commands": [ "+@all", "-@dangerous" ], "KeyPatterns": [ "app:*" ] },
+    { "Name": "viewer", "PasswordHashes": [ "<sha-256 hex>" ], "Commands": [ "-@all", "+@read", "+@connection", "+info" ] }
+  ]
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `Name` | `default` | User name (case-sensitive, no spaces). |
+| `Enabled` | `true` | A disabled user cannot log in. |
+| `NoPass` | `false` | Any password, or none, logs in. When `default` has `NoPass`, connections start authenticated. |
+| `Passwords` | `[]` | Plain-text passwords. Prefer `PasswordHashes` in files others can read. |
+| `PasswordHashes` | `[]` | SHA-256 of a password as hex, as in Redis's `#<hash>` (`printf %s 'secret' \| shasum -a 256`). |
+| `Commands` | `[ "+@all" ]` | Rules applied in order: `+@category`, `-@category`, `+command`, `-command`, and `+container\|subcommand` (for example `+client\|list`). `ACL CAT` lists the categories. |
+| `KeyPatterns` | `[ "*" ]` | Glob patterns (Redis rules) for the keys the user may read or write. |
+
+An enabled user needs a password or `NoPass`, and the server refuses to start on an invalid rule, an unknown
+command or category, or a duplicate user. Clients authenticate with `AUTH <password>` (as `default`),
+`AUTH <user> <password>`, or `HELLO 3 AUTH <user> <password>`. Replies match Redis 8.12.1 byte for byte, and the
+order of checks is Redis's: an unknown command or wrong argument count first, then `-NOAUTH Authentication
+required.`, then `-NOPERM` for the command, then for each key. Until a connection authenticates, Redis's limits for
+unauthenticated clients apply (arrays of up to 10 elements and bulk strings of up to 16 KiB). `ACL WHOAMI`,
+`ACL USERS`, `ACL LIST`, and `ACL CAT` work; `ACL SETUSER`, `DELUSER`, `SAVE`, and `LOAD` are refused, because the
+settings file is the source of truth. `RESET` returns a connection to the state it had when it connected, and
+`CLIENT LIST` shows each connection's `user=`.
+
+### Storage
+
+`Storage.Mode` is `Ram` (the default: every key in memory, lost on restart) or `Sqlite`: every key in a SQLite
+database file, with RAM as a bounded cache, so the data set can be larger than memory and survives restarts.
+
+```json
+"Storage": {
+  "Mode": "Sqlite",
+  "Sqlite": {
+    "DatabaseFile": "./data/redish.db",
+    "CacheMaxBytes": 268435456,
+    "CacheShards": 16,
+    "Synchronous": "Normal"
+  }
+}
+```
+
+- **Durability.** Changes made by a batch of requests are committed in one SQLite transaction before the batch's
+  replies are written, so a client is never told a write succeeded that is not in the file. If a commit fails, the
+  batch's replies are discarded and the client is disconnected. With `Synchronous` `Normal` (WAL mode) a committed
+  write survives a crash of the process; `Full` also survives an operating system crash or power loss, at the cost of
+  a disk sync per commit.
+- **Cache.** Values read or written are cached in RAM by the [Caching](https://www.nuget.org/packages/Caching)
+  library's LRU cache, split into `CacheShards` shards that together hold at most `CacheMaxBytes` (at least 1 MiB)
+  of estimated value size. Evicted values stay in SQLite and are read back on the next access.
+- **One server per file.** The server holds `<DatabaseFile>.lock` open while it runs; a second server on the same
+  file fails to start. A leftover lock file after a crash is harmless.
+- **Expiry.** TTLs are stored with the values and survive restarts; an index finds expired keys without a scan.
+
+In both modes, each command holds locks on the keys it names while it runs, so concurrent commands on one key
+(`INCR`, `HSET`, `RPUSH`, ...) never lose an update. `SELECT` switches among `DatabaseCount` logical databases (16 by
+default); `FLUSHDB` clears the selected one and `FLUSHALL` clears all. `SCAN` pages through the keys with a real
+cursor, `MATCH`, `COUNT`, and `TYPE`: a key present for the whole walk is returned at least once, and exactly once
+when nothing changes.
+
+### Dashboard login
+
+The web dashboard (`dashboard/`, image `jchristn77/redish-ui`) logs in with a server address, user name, and
+password. The backend opens a connection for that browser session only, authenticated as that user, and keeps it in
+a server-side session identified by an `HttpOnly`, `SameSite=Strict` cookie; the password is never stored in the
+browser. A session closes on logout or after 30 idle minutes.
+
+| Environment variable | Default | Meaning |
+|---|---|---|
+| `REDISH_DASHBOARD_TARGETS` | `localhost:6379,127.0.0.1:6379` | Servers a login may connect to: comma-separated `host:port`, or `*` for any. `docker/compose.yaml` sets `redish:6379`. |
+| `REDISH_DASHBOARD_IDLE_MINUTES` | `30` | Idle time before a session closes. |
+| `REDISH_DASHBOARD_SECURE_COOKIES` | `false` | Set to `true` when the dashboard is served over HTTPS. |
 
 ## Observability
 
@@ -142,7 +228,7 @@ The library provides the first two components; the third is yours:
 ### 3. Storage Layer (Application-specific)
 - You implement your own storage logic
 - The library provides the `RedisValue` base class with expiration support
-- Redish.Server and the samples show in-memory storage
+- The samples keep keys in memory; Redish.Server keeps them in memory or in SQLite with a RAM cache
 
 ## Building Your Own Redis Server
 
@@ -283,8 +369,12 @@ public class CustomStorageDriver : StorageBase
     }
     
     // Also: TryGetValue, TryUpdate, GetAllKeys, Count, Clear, and ContainsKeyInternal
+    // Optional: Scan (cursor pages), MarkWritten (a value changed in place), and Commit (save a batch's changes)
 }
 ```
+
+Redish's own drivers are `DictionaryStorage` (RAM) and `SqliteKeyspace` (one logical database in a shared
+`SqliteStore`); `KeyspaceRouter` routes each command to its connection's database.
 
 ## Supported RESP Data Types
 
@@ -562,8 +652,9 @@ Each `RedisValue` carries its expiration: `ExpiresAt`, `IsExpired`, `GetTtl()`, 
 
 The repository includes several working examples:
 
-- **Redish.Server** - Redis-compatible server with 75 commands, AUTH and HELLO, TLS, and telemetry, built on
-  `RespInterface` with Redis framing and batched replies
+- **Redish.Server** - Redis-compatible server with 79 commands, users and permissions (Redis ACL semantics),
+  RAM or SQLite storage, 16 logical databases, TLS, and telemetry, built on `RespInterface` with Redis framing and
+  batched replies
 - **Sample.RedisInterface** - Basic Redis server using `RespInterface`
 - **Sample.RedisServer** - Basic Redis server using `RespListener` directly
 - **Sample.RedisClient** - Interactive RESP client
@@ -636,7 +727,7 @@ suite ids to run only those. Time and allocation limits apply to Release builds.
 ```
 src/
 ├── RedisRespServer/          # Core library (RespListener, RespInterface, RespReplyBuffer, RespTelemetry)
-├── Redish.Server/            # Redis-compatible server (Telemetry/ holds its instrumentation)
+├── Redish.Server/            # Redis-compatible server (Commands/, Security/, Storage/Sqlite/, Telemetry/)
 ├── Sample.RedisInterface/    # Basic example server on RespInterface
 ├── Sample.RedisServer/       # Basic example server on RespListener
 ├── Sample.RedisClient/       # Interactive RESP client
@@ -648,7 +739,8 @@ src/
 dashboard/                    # Web dashboard (React) and its Node.js backend
 docker/                       # compose.yaml (Redish + observability stack), compose.test.yaml (pinned Redis for tests), Prometheus, Tempo, Grafana provisioning
 assets/grafana/               # Grafana dashboard JSON
-archive/                      # Completed design documents (the Redis framing specification and the 0.4.0 plan)
+archive/                      # Completed design documents (Redis framing, the 0.4.0 plan, Redish authentication and persistence)
+build-all.sh / build-all.bat  # Build and push the Redish.Server and dashboard images: ./build-all.sh v0.2.0
 ```
 
 ## License

@@ -25,7 +25,30 @@
     "MinimumSeverity": 0
   },
   "Storage": {
-    "Mode": "Ram"
+    "Mode": "Ram",
+    "Sqlite": {
+      "DatabaseFile": "./data/redish.db",
+      "CacheMaxBytes": 268435456,
+      "CacheShards": 16,
+      "Synchronous": "Normal"
+    }
+  },
+  "Authentication": {
+    "Users": [
+      {
+        "Name": "default",
+        "Enabled": true,
+        "NoPass": true,
+        "Passwords": [],
+        "PasswordHashes": [],
+        "Commands": [
+          "+@all"
+        ],
+        "KeyPatterns": [
+          "*"
+        ]
+      }
+    ]
   },
   "Telemetry": {
     "Enabled": true,

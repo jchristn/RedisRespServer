@@ -64,6 +64,16 @@ namespace Redish.Server.Settings
         }
 
         /// <summary>
+        /// Users, passwords, and permissions (Redis ACL semantics). Never null; assigning null restores the default,
+        /// a <c>default</c> user with no password and every permission (authentication off).
+        /// </summary>
+        public AuthenticationSettings Authentication
+        {
+            get => _Authentication;
+            set => _Authentication = value ?? new AuthenticationSettings();
+        }
+
+        /// <summary>
         /// TLS settings for the RESP listener (off by default). Never null; assigning null restores the defaults.
         /// </summary>
         public TlsSettings Tls
@@ -122,6 +132,7 @@ namespace Redish.Server.Settings
         private StorageSettings _Storage = new StorageSettings();
         private TelemetrySettings _Telemetry = new TelemetrySettings();
         private TlsSettings _Tls = new TlsSettings();
+        private AuthenticationSettings _Authentication = new AuthenticationSettings();
         private long _MaxBulkLength = 536870912;
         private int _Port = 6379;
 

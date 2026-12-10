@@ -186,6 +186,37 @@ namespace Test.Shared.Suites
                     }
                 }),
 
+                Cases.Async(SuiteId, "auth-rejections", "NOAUTH and NOPERM refusals are counted by reason", async ct =>
+                {
+                    using (TelemetryCapture capture = new TelemetryCapture(RedishTelemetry.MeterName))
+                    using (ServerFixture server = await ServerFixture.StartAsync(StorageModeEnum.Ram, s => s.Authentication = RedishAuthSuite.TestUsers("defpass")))
+                    using (RespRawClient client = await server.ConnectAsync())
+                    {
+                        await ServerFixture.SendCommandAsync(client, "GET", "k");
+                        await ServerFixture.SendCommandAsync(client, "AUTH", "rt-app", "apppass");
+                        await ServerFixture.SendCommandAsync(client, "GET", "other");
+
+                        Check.True(await capture.WaitUntilAsync(c => c.Sum(RedishTelemetry.AuthRejections,
+                            RedishTelemetry.AttributeReason, RedishTelemetry.ReasonNoPerm) >= 1, Timeout), "noperm");
+                        Check.True(capture.Sum(RedishTelemetry.AuthRejections, RedishTelemetry.AttributeReason, RedishTelemetry.ReasonNoAuth) >= 1, "noauth");
+                    }
+                }),
+
+                Cases.Async(SuiteId, "storage-commits", "SQLite storage records commit duration and keys per commit", async ct =>
+                {
+                    using (TelemetryCapture capture = new TelemetryCapture(RedishTelemetry.MeterName))
+                    using (ServerFixture server = await ServerFixture.StartAsync(StorageModeEnum.Sqlite))
+                    using (RespRawClient client = await server.ConnectAsync())
+                    {
+                        await client.SendAsync(ServerFixture.BuildCommand("SET", "a", "1") + ServerFixture.BuildCommand("SET", "b", "2"));
+                        await client.ReadResponseAsync(Timeout);
+
+                        Check.True(await capture.WaitUntilAsync(c => c.Count(RedishTelemetry.StorageCommitDuration) >= 1, Timeout), "commit duration");
+                        Check.True(capture.Sum(RedishTelemetry.StorageCommitKeys) >= 2, "keys per commit");
+                        Check.Equal(0.0, capture.Sum(RedishTelemetry.StorageErrors), "no storage errors");
+                    }
+                }),
+
                 Cases.Async(SuiteId, "auth-outcomes", "AUTH records success, failure, not_required, and invalid_arguments", async ct =>
                 {
                     using (TelemetryCapture capture = new TelemetryCapture(RedishTelemetry.MeterName))

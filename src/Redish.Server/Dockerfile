@@ -22,8 +22,8 @@ RUN apt-get update && apt-get install -y iputils-ping traceroute net-tools curl 
 WORKDIR /app
 COPY --from=publish /app/publish .
 
-# Create directories
-RUN mkdir -p /app/logs
+# Create directories (data holds the SQLite database when Storage.Mode is Sqlite)
+RUN mkdir -p /app/logs /app/data
 
 # Expose ports: RESP and the Prometheus scrape endpoint (telemetry)
 EXPOSE 6379

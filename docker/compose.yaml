@@ -57,7 +57,7 @@ services:
 
   redish:
     container_name: 'redish-server'
-    image: 'jchristn77/redish:v0.1.1'
+    image: 'jchristn77/redish:v0.2.0'
     build:
       context: ../src
       dockerfile: Redish.Server/Dockerfile
@@ -67,6 +67,8 @@ services:
     volumes:
       - ./redish.compose.json:/app/redish.json
       - ./logs:/app/logs
+      # SQLite database (Storage.Mode Sqlite in redish.compose.json); survives container re-creation
+      - redish-data:/app/data
     depends_on:
       tempo:
         condition: service_healthy
@@ -84,7 +86,7 @@ services:
 
   dashboard:
     container_name: 'redish-dashboard'
-    image: 'jchristn77/redish-ui:v0.1.1'
+    image: 'jchristn77/redish-ui:v0.2.0'
     build:
       context: ../dashboard
     ports:
@@ -92,6 +94,8 @@ services:
       - '9465:9465'
     environment:
       OTEL_SERVICE_NAME: 'redish-dashboard'
+      # Servers a dashboard login may connect to (comma-separated host:port, or *)
+      REDISH_DASHBOARD_TARGETS: 'redish:6379'
       OTEL_EXPORTER_OTLP_ENDPOINT: 'http://tempo:4318'
       REDISH_DASHBOARD_METRICS_HOST: '0.0.0.0'
       REDISH_DASHBOARD_METRICS_PORT: '9465'
@@ -172,6 +176,7 @@ services:
       start_period: 30s
 
 volumes:
+  redish-data:
   redish-prometheus-data:
   redish-tempo-data:
   redish-loki-data:

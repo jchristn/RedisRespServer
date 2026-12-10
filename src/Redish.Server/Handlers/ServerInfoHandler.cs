@@ -26,6 +26,7 @@ namespace Redish.Server.Handlers
         private readonly int _Port;
         private readonly DateTime _StartUtc;
         private readonly Func<int> _KeyCount;
+        private readonly Func<int, int> _DatabaseKeyCount;
         private readonly Func<long> _NextClientId;
         private readonly string _Header = "[RedishServer] "; // matches the server so log output is unchanged
 
@@ -41,16 +42,18 @@ namespace Redish.Server.Handlers
         /// <param name="settings">The server settings.</param>
         /// <param name="port">The TCP port the server listens on.</param>
         /// <param name="startUtc">The UTC time the server started.</param>
-        /// <param name="keyCount">Returns the number of active keys.</param>
+        /// <param name="keyCount">Returns the number of keys in the database selected for the current command.</param>
+        /// <param name="databaseKeyCount">Returns the number of keys in a database, by index.</param>
         /// <param name="nextClientId">Returns the next client id to be assigned.</param>
         /// <exception cref="ArgumentNullException">Thrown when any argument is null.</exception>
-        public ServerInfoHandler(LoggingModule logging, ServerSettings settings, int port, DateTime startUtc, Func<int> keyCount, Func<long> nextClientId)
+        public ServerInfoHandler(LoggingModule logging, ServerSettings settings, int port, DateTime startUtc, Func<int> keyCount, Func<int, int> databaseKeyCount, Func<long> nextClientId)
         {
             _Logging = logging ?? throw new ArgumentNullException(nameof(logging));
             _Settings = settings ?? throw new ArgumentNullException(nameof(settings));
             _Port = port;
             _StartUtc = startUtc;
             _KeyCount = keyCount ?? throw new ArgumentNullException(nameof(keyCount));
+            _DatabaseKeyCount = databaseKeyCount ?? throw new ArgumentNullException(nameof(databaseKeyCount));
             _NextClientId = nextClientId ?? throw new ArgumentNullException(nameof(nextClientId));
         }
 
@@ -152,7 +155,7 @@ namespace Redish.Server.Handlers
                     info.Append("# Keyspace\r\n");
                     for (int i = 0; i < _Settings.DatabaseCount; i++)
                     {
-                        int keys = i == 0 ? _KeyCount() : 0; // Only db0 has keys in our implementation
+                        int keys = _DatabaseKeyCount(i);
                         if (keys > 0)
                         {
                             info.Append($"db{i}:keys={keys},expires=0,avg_ttl=0\r\n");

@@ -4,6 +4,7 @@ namespace Test.Shared.Suites
     using System.Collections.Generic;
     using System.Globalization;
     using System.Threading.Tasks;
+    using Redish.Server.Settings;
     using Test.Shared.Infrastructure;
     using Touchstone.Core;
 
@@ -44,50 +45,52 @@ namespace Test.Shared.Suites
         /// <summary>
         /// Builds the extended end-to-end server command test suite.
         /// </summary>
+        /// <param name="mode">The storage mode the server runs with; SQLite suites get a <c>.Sqlite</c> id suffix.</param>
         /// <returns>A configured <see cref="TestSuiteDescriptor"/>.</returns>
-        public static TestSuiteDescriptor Build()
+        public static TestSuiteDescriptor Build(StorageModeEnum mode = StorageModeEnum.Ram)
         {
+            string suiteId = mode == StorageModeEnum.Ram ? SuiteId : SuiteId + ".Sqlite";
             List<TestCaseDescriptor> cases = new List<TestCaseDescriptor>
             {
                 // ---- Numeric string operations ----
 
-                Cases.Async(SuiteId, "incr-new", "INCR on a missing key initializes it to 1", async ct =>
+                Cases.Async(suiteId, "incr-new", "INCR on a missing key initializes it to 1", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         Check.Equal(":1\r\n", await ServerFixture.SendCommandAsync(c, "INCR", "counter"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "incr-existing", "INCR increments an existing integer value", async ct =>
+                Cases.Async(suiteId, "incr-existing", "INCR increments an existing integer value", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "SET", "n", "10");
                         Check.Equal(":11\r\n", await ServerFixture.SendCommandAsync(c, "INCR", "n"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "decr-new", "DECR on a missing key initializes it to -1", async ct =>
+                Cases.Async(suiteId, "decr-new", "DECR on a missing key initializes it to -1", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         Check.Equal(":-1\r\n", await ServerFixture.SendCommandAsync(c, "DECR", "d"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "incrby", "INCRBY accumulates across calls", async ct =>
+                Cases.Async(suiteId, "incrby", "INCRBY accumulates across calls", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         Check.Equal(":5\r\n", await ServerFixture.SendCommandAsync(c, "INCRBY", "x", "5"));
                         Check.Equal(":8\r\n", await ServerFixture.SendCommandAsync(c, "INCRBY", "x", "3"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "incr-non-integer", "INCR on a non-numeric value returns an error", async ct =>
+                Cases.Async(suiteId, "incr-non-integer", "INCR on a non-numeric value returns an error", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "SET", "s", "abc");
                         string resp = await ServerFixture.SendCommandAsync(c, "INCR", "s");
@@ -96,18 +99,18 @@ namespace Test.Shared.Suites
                     });
                 }),
 
-                Cases.Async(SuiteId, "incrby-bad-increment", "INCRBY with a non-numeric increment returns an error", async ct =>
+                Cases.Async(suiteId, "incrby-bad-increment", "INCRBY with a non-numeric increment returns an error", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         string resp = await ServerFixture.SendCommandAsync(c, "INCRBY", "y", "notanumber");
                         Check.StringContains("not an integer", resp);
                     });
                 }),
 
-                Cases.Async(SuiteId, "incr-wrongtype", "INCR against a list key returns WRONGTYPE", async ct =>
+                Cases.Async(suiteId, "incr-wrongtype", "INCR against a list key returns WRONGTYPE", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "RPUSH", "mylist", "a");
                         string resp = await ServerFixture.SendCommandAsync(c, "INCR", "mylist");
@@ -117,9 +120,9 @@ namespace Test.Shared.Suites
 
                 // ---- String range / length / multi ----
 
-                Cases.Async(SuiteId, "strlen", "STRLEN returns the value length and 0 for missing keys", async ct =>
+                Cases.Async(suiteId, "strlen", "STRLEN returns the value length and 0 for missing keys", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "SET", "k", "hello");
                         Check.Equal(":5\r\n", await ServerFixture.SendCommandAsync(c, "STRLEN", "k"));
@@ -127,18 +130,18 @@ namespace Test.Shared.Suites
                     });
                 }),
 
-                Cases.Async(SuiteId, "getrange", "GETRANGE returns the requested substring", async ct =>
+                Cases.Async(suiteId, "getrange", "GETRANGE returns the requested substring", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "SET", "g", "Hello World");
                         Check.Equal("$5\r\nHello\r\n", await ServerFixture.SendCommandAsync(c, "GETRANGE", "g", "0", "4"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "mset-mget", "MSET stores pairs and MGET returns values with nulls for gaps", async ct =>
+                Cases.Async(suiteId, "mset-mget", "MSET stores pairs and MGET returns values with nulls for gaps", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         Check.Equal("+OK\r\n", await ServerFixture.SendCommandAsync(c, "MSET", "k1", "v1", "k2", "v2"));
                         Check.Equal(
@@ -147,9 +150,9 @@ namespace Test.Shared.Suites
                     });
                 }),
 
-                Cases.Async(SuiteId, "mset-odd-args", "MSET with an unpaired argument returns an error", async ct =>
+                Cases.Async(suiteId, "mset-odd-args", "MSET with an unpaired argument returns an error", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         string resp = await ServerFixture.SendCommandAsync(c, "MSET", "a", "b", "c");
                         Check.True(resp.StartsWith("-ERR"), "expected an error, got [" + Readable(resp) + "]");
@@ -158,27 +161,27 @@ namespace Test.Shared.Suites
 
                 // ---- Hash operations ----
 
-                Cases.Async(SuiteId, "hset-hget", "HSET reports new fields and HGET reads them back", async ct =>
+                Cases.Async(suiteId, "hset-hget", "HSET reports new fields and HGET reads them back", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         Check.Equal(":1\r\n", await ServerFixture.SendCommandAsync(c, "HSET", "h", "f1", "v1"));
                         Check.Equal("$2\r\nv1\r\n", await ServerFixture.SendCommandAsync(c, "HGET", "h", "f1"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "hget-missing-field", "HGET on an absent field returns a null bulk string", async ct =>
+                Cases.Async(suiteId, "hget-missing-field", "HGET on an absent field returns a null bulk string", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "HSET", "h", "f1", "v1");
                         Check.Equal("$-1\r\n", await ServerFixture.SendCommandAsync(c, "HGET", "h", "nope"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "hgetall", "HGETALL returns a flat field/value array", async ct =>
+                Cases.Async(suiteId, "hgetall", "HGETALL returns a flat field/value array", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "HSET", "h2", "only", "1");
                         Check.Equal(
@@ -187,9 +190,9 @@ namespace Test.Shared.Suites
                     });
                 }),
 
-                Cases.Async(SuiteId, "hlen-hexists", "HLEN counts fields and HEXISTS reports membership", async ct =>
+                Cases.Async(suiteId, "hlen-hexists", "HLEN counts fields and HEXISTS reports membership", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "HSET", "h", "f1", "v1");
                         Check.Equal(":1\r\n", await ServerFixture.SendCommandAsync(c, "HLEN", "h"));
@@ -198,9 +201,9 @@ namespace Test.Shared.Suites
                     });
                 }),
 
-                Cases.Async(SuiteId, "hdel", "HDEL removes a field and HEXISTS then reports it absent", async ct =>
+                Cases.Async(suiteId, "hdel", "HDEL removes a field and HEXISTS then reports it absent", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "HSET", "h", "f1", "v1");
                         Check.Equal(":1\r\n", await ServerFixture.SendCommandAsync(c, "HDEL", "h", "f1"));
@@ -208,9 +211,9 @@ namespace Test.Shared.Suites
                     });
                 }),
 
-                Cases.Async(SuiteId, "hget-wrongtype", "HGET against a string key returns WRONGTYPE", async ct =>
+                Cases.Async(suiteId, "hget-wrongtype", "HGET against a string key returns WRONGTYPE", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "SET", "str", "v");
                         string resp = await ServerFixture.SendCommandAsync(c, "HGET", "str", "f");
@@ -218,9 +221,9 @@ namespace Test.Shared.Suites
                     });
                 }),
 
-                Cases.Async(SuiteId, "hset-wrong-args", "HSET without a value returns an error", async ct =>
+                Cases.Async(suiteId, "hset-wrong-args", "HSET without a value returns an error", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         string resp = await ServerFixture.SendCommandAsync(c, "HSET", "h", "f1");
                         Check.True(resp.StartsWith("-ERR"), "expected an error, got [" + Readable(resp) + "]");
@@ -229,9 +232,9 @@ namespace Test.Shared.Suites
 
                 // ---- List operations ----
 
-                Cases.Async(SuiteId, "rpush-lrange", "RPUSH appends in order and LRANGE returns the whole list", async ct =>
+                Cases.Async(suiteId, "rpush-lrange", "RPUSH appends in order and LRANGE returns the whole list", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         Check.Equal(":3\r\n", await ServerFixture.SendCommandAsync(c, "RPUSH", "L", "a", "b", "c"));
                         Check.Equal(
@@ -240,9 +243,9 @@ namespace Test.Shared.Suites
                     });
                 }),
 
-                Cases.Async(SuiteId, "lpush-llen", "LPUSH prepends and LLEN counts the elements", async ct =>
+                Cases.Async(suiteId, "lpush-llen", "LPUSH prepends and LLEN counts the elements", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "LPUSH", "L2", "x");
                         await ServerFixture.SendCommandAsync(c, "LPUSH", "L2", "y");
@@ -253,9 +256,9 @@ namespace Test.Shared.Suites
                     });
                 }),
 
-                Cases.Async(SuiteId, "lpop-rpop", "LPOP takes from the head and RPOP from the tail", async ct =>
+                Cases.Async(suiteId, "lpop-rpop", "LPOP takes from the head and RPOP from the tail", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "RPUSH", "L3", "a", "b", "c");
                         Check.Equal("$1\r\na\r\n", await ServerFixture.SendCommandAsync(c, "LPOP", "L3"));
@@ -263,17 +266,17 @@ namespace Test.Shared.Suites
                     });
                 }),
 
-                Cases.Async(SuiteId, "lpop-missing", "LPOP on a missing key returns a null bulk string", async ct =>
+                Cases.Async(suiteId, "lpop-missing", "LPOP on a missing key returns a null bulk string", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         Check.Equal("$-1\r\n", await ServerFixture.SendCommandAsync(c, "LPOP", "nope"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "llen-wrongtype", "LLEN against a string key returns WRONGTYPE", async ct =>
+                Cases.Async(suiteId, "llen-wrongtype", "LLEN against a string key returns WRONGTYPE", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "SET", "str", "v");
                         string resp = await ServerFixture.SendCommandAsync(c, "LLEN", "str");
@@ -283,26 +286,26 @@ namespace Test.Shared.Suites
 
                 // ---- Expiration ----
 
-                Cases.Async(SuiteId, "ttl-missing", "TTL on a missing key returns -2", async ct =>
+                Cases.Async(suiteId, "ttl-missing", "TTL on a missing key returns -2", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         Check.Equal(":-2\r\n", await ServerFixture.SendCommandAsync(c, "TTL", "nope"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "ttl-no-expiry", "TTL on a key without an expiration returns -1", async ct =>
+                Cases.Async(suiteId, "ttl-no-expiry", "TTL on a key without an expiration returns -1", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "SET", "k", "v");
                         Check.Equal(":-1\r\n", await ServerFixture.SendCommandAsync(c, "TTL", "k"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "expire-and-ttl", "EXPIRE sets a TTL that TTL then reports as positive", async ct =>
+                Cases.Async(suiteId, "expire-and-ttl", "EXPIRE sets a TTL that TTL then reports as positive", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "SET", "k", "v");
                         Check.Equal(":1\r\n", await ServerFixture.SendCommandAsync(c, "EXPIRE", "k", "100"));
@@ -313,17 +316,17 @@ namespace Test.Shared.Suites
                     });
                 }),
 
-                Cases.Async(SuiteId, "expire-missing", "EXPIRE on a missing key returns 0", async ct =>
+                Cases.Async(suiteId, "expire-missing", "EXPIRE on a missing key returns 0", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         Check.Equal(":0\r\n", await ServerFixture.SendCommandAsync(c, "EXPIRE", "nope", "100"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "expire-invalid-seconds", "EXPIRE with a non-positive time returns an error", async ct =>
+                Cases.Async(suiteId, "expire-invalid-seconds", "EXPIRE with a non-positive time returns an error", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "SET", "k", "v");
                         string resp = await ServerFixture.SendCommandAsync(c, "EXPIRE", "k", "0");
@@ -331,9 +334,9 @@ namespace Test.Shared.Suites
                     });
                 }),
 
-                Cases.Async(SuiteId, "expire-non-integer", "EXPIRE with a non-numeric time returns an error", async ct =>
+                Cases.Async(suiteId, "expire-non-integer", "EXPIRE with a non-numeric time returns an error", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "SET", "k", "v");
                         string resp = await ServerFixture.SendCommandAsync(c, "EXPIRE", "k", "soon");
@@ -341,9 +344,9 @@ namespace Test.Shared.Suites
                     });
                 }),
 
-                Cases.Async(SuiteId, "persist", "PERSIST removes an expiration once and is idempotent thereafter", async ct =>
+                Cases.Async(suiteId, "persist", "PERSIST removes an expiration once and is idempotent thereafter", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "SET", "k", "v");
                         await ServerFixture.SendCommandAsync(c, "EXPIRE", "k", "100");
@@ -355,44 +358,44 @@ namespace Test.Shared.Suites
 
                 // ---- TYPE and DBSIZE ----
 
-                Cases.Async(SuiteId, "type-string", "TYPE reports 'string' for a string key", async ct =>
+                Cases.Async(suiteId, "type-string", "TYPE reports 'string' for a string key", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "SET", "k", "v");
                         Check.Equal("+string\r\n", await ServerFixture.SendCommandAsync(c, "TYPE", "k"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "type-none", "TYPE reports 'none' for a missing key", async ct =>
+                Cases.Async(suiteId, "type-none", "TYPE reports 'none' for a missing key", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         Check.Equal("+none\r\n", await ServerFixture.SendCommandAsync(c, "TYPE", "nope"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "type-hash", "TYPE reports 'hash' for a hash key", async ct =>
+                Cases.Async(suiteId, "type-hash", "TYPE reports 'hash' for a hash key", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "HSET", "h", "f", "v");
                         Check.Equal("+hash\r\n", await ServerFixture.SendCommandAsync(c, "TYPE", "h"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "type-list", "TYPE reports 'list' for a list key", async ct =>
+                Cases.Async(suiteId, "type-list", "TYPE reports 'list' for a list key", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "RPUSH", "L", "a");
                         Check.Equal("+list\r\n", await ServerFixture.SendCommandAsync(c, "TYPE", "L"));
                     });
                 }),
 
-                Cases.Async(SuiteId, "dbsize", "DBSIZE reflects the number of stored keys", async ct =>
+                Cases.Async(suiteId, "dbsize", "DBSIZE reflects the number of stored keys", async ct =>
                 {
-                    await WithClient(async c =>
+                    await WithClient(mode, async c =>
                     {
                         await ServerFixture.SendCommandAsync(c, "SET", "a", "1");
                         await ServerFixture.SendCommandAsync(c, "SET", "b", "2");
@@ -402,8 +405,8 @@ namespace Test.Shared.Suites
             };
 
             return new TestSuiteDescriptor(
-                suiteId: SuiteId,
-                displayName: "Server end-to-end commands (extended)",
+                suiteId: suiteId,
+                displayName: mode == StorageModeEnum.Ram ? "Server end-to-end commands (extended)" : "Server end-to-end commands (extended) (SQLite)",
                 cases: cases);
         }
 
@@ -415,11 +418,12 @@ namespace Test.Shared.Suites
         /// <summary>
         /// Boots an isolated in-process server, connects a single client, runs the body, then tears down.
         /// </summary>
+        /// <param name="mode">The storage mode of the server.</param>
         /// <param name="body">The test body that receives the connected client.</param>
         /// <returns>A task that completes when the body and teardown finish.</returns>
-        private static async Task WithClient(Func<RespRawClient, Task> body)
+        private static async Task WithClient(StorageModeEnum mode, Func<RespRawClient, Task> body)
         {
-            using (ServerFixture fixture = await ServerFixture.StartAsync())
+            using (ServerFixture fixture = await ServerFixture.StartAsync(mode))
             using (RespRawClient client = await fixture.ConnectAsync())
             {
                 await body(client);

@@ -5,7 +5,7 @@ namespace Redish.Server.Handlers
     using SyslogLogging;
 
     /// <summary>
-    /// Handles Redis server and administrative commands including CONFIG, SENTINEL, CLUSTER, pub/sub, COMMAND, ROLE, TIME, MEMORY, ACL, MODULE, and LATENCY.
+    /// Handles Redis server and administrative commands including CONFIG, SENTINEL, CLUSTER, pub/sub, COMMAND, ROLE, TIME, MEMORY, MODULE, and LATENCY.
     /// </summary>
     public class ServerHandler
     {
@@ -272,38 +272,6 @@ namespace Redish.Server.Handlers
                 case "USAGE":
                     _Logging.Debug(_Header + "executed: MEMORY USAGE -> 1024");
                     return ":1024\r\n";
-                    
-                default:
-                    return $"-ERR unknown subcommand '{subCommand}'\r\n";
-            }
-        }
-
-        /// <summary>
-        /// Handles the ACL command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleAclCommand(string[] commandArgs)
-        {
-            if (commandArgs.Length < 2)
-            {
-                return "-ERR wrong number of arguments for 'acl' command\r\n";
-            }
-
-            string subCommand = commandArgs[1].ToUpperInvariant();
-            switch (subCommand)
-            {
-                case "LIST":
-                    _Logging.Debug(_Header + "executed: ACL LIST -> default user");
-                    return "*1\r\n$12\r\nuser default\r\n";
-                    
-                case "WHOAMI":
-                    _Logging.Debug(_Header + "executed: ACL WHOAMI -> default");
-                    return "$7\r\ndefault\r\n";
-                    
-                case "USERS":
-                    _Logging.Debug(_Header + "executed: ACL USERS -> default");
-                    return "*1\r\n$7\r\ndefault\r\n";
                     
                 default:
                     return $"-ERR unknown subcommand '{subCommand}'\r\n";

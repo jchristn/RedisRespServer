@@ -5,31 +5,76 @@
  * which proxies requests to the actual Redis/Redish server.
  */
 
+// Calls the backend with the session cookie. Credentials are sent once, to POST /api/session, and are never stored
+// in the browser.
+async function call(endpoint, options = {}) {
+  const response = await fetch(`/api${endpoint}`, {
+    credentials: 'same-origin',
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...options.headers,
+    },
+  });
+
+  if (response.status === 204) return { response, data: null };
+  const data = await response.json().catch(() => null);
+  return { response, data };
+}
+
+export class SessionExpiredError extends Error {
+  constructor(message) {
+    super(message || 'Session expired. Log in again.');
+    this.name = 'SessionExpiredError';
+  }
+}
+
+// Logs in to a server; resolves to { connection, user } or rejects with the server's error (NOAUTH, WRONGPASS).
+export async function login(connection, username, password) {
+  const { data } = await call('/session', {
+    method: 'POST',
+    body: JSON.stringify({ connection, username: username || undefined, password: password || undefined }),
+  });
+  if (data && data.error) throw new Error(data.error);
+  return data;
+}
+
+// The current session, or null when not logged in.
+export async function currentSession() {
+  try {
+    const { response, data } = await call('/session');
+    return response.ok ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function logout() {
+  try {
+    await call('/session', { method: 'DELETE' });
+  } catch {
+    // the cookie is cleared or the server is gone; either way the session is over
+  }
+}
+
 export class RedisApi {
-  constructor(redisConnection) {
-    // redisConnection is the Redis server connection string (e.g., localhost:6379)
-    this.redisConnection = redisConnection;
+  // onExpired is called when the backend reports that the session is gone (idle timeout or restart).
+  constructor(onExpired) {
+    this.onExpired = onExpired;
   }
 
   async request(endpoint, options = {}) {
-    const url = `/api${endpoint}`;
-    const config = {
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Redis-Connection': this.redisConnection,
-        ...options.headers,
-      },
-      ...options,
-    };
-
     try {
-      const response = await fetch(url, config);
+      const { response, data } = await call(endpoint, options);
 
-      if (response.status === 204) {
-        return null;
+      if (response.status === 401 && data && data.code === 'SESSION_EXPIRED') {
+        if (this.onExpired) this.onExpired();
+        throw new SessionExpiredError(data.error);
       }
 
-      const data = await response.json();
+      if (data === null && response.status === 204) {
+        return null;
+      }
 
       // Handle error responses
       if (data && typeof data === 'object' && data.error) {

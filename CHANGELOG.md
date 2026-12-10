@@ -2,7 +2,48 @@
 
 Notes from current version:
 
-Unreleased (Redish.Server and documentation; the RedisRespServer package is unchanged from 0.4.0)
+Redish.Server v0.2.0 (images `jchristn77/redish:v0.2.0` and `jchristn77/redish-ui:v0.2.0`; the RedisRespServer
+package is unchanged at 0.4.0)
+
+Authentication
+- Users and permissions in `redish.json` (`Authentication.Users`), with Redis ACL semantics: passwords (plain text or
+  SHA-256 hashes), `NoPass`, disabled users, command rules by category, command, and subcommand, and key patterns.
+  The default settings keep Redis's default: one `default` user with no password.
+- `AUTH` (both forms), `HELLO <proto> AUTH <user> <password> SETNAME <name>`, `RESET`, and `QUIT`. `NOAUTH`,
+  `WRONGPASS`, `NOPERM` (command, subcommand, and key), and the order of checks match Redis 8.12.1 byte for byte,
+  and Redis's limits for unauthenticated connections apply until a connection authenticates.
+- `ACL WHOAMI`, `USERS`, `LIST`, and `CAT` report the configured users; `SETUSER`, `DELUSER`, `SAVE`, and `LOAD`
+  are refused. `CLIENT LIST` and `CLIENT INFO` show `user=`.
+- A command table generated from Redis 8.12.1's `COMMAND INFO` (arity, flags, key positions, ACL categories) drives
+  argument-count checks, permissions, and key locks.
+
+Storage
+- `Storage.Mode` `Sqlite`: keys in a SQLite database file (WAL), with RAM as a bounded LRU cache (the Caching library,
+  5.1.6). Changes made by a batch of requests are committed before the batch's replies are written; a failed commit
+  discards the replies and disconnects the client. Settings: `DatabaseFile`, `CacheMaxBytes`, `CacheShards`,
+  `Synchronous` (`Normal` or `Full`). A lock file keeps a second server off the same database.
+- Logical databases: `SELECT` now isolates keys (before, every database shared one keyspace), `FLUSHDB` clears the
+  selected database, and the new `FLUSHALL` clears all. `DBSIZE` and `INFO keyspace` count each database.
+- Each command holds locks on the keys it names while it runs, so concurrent read-modify-write commands on one key
+  no longer lose updates (8 connections x 1,000 `INCR` now always gives 8,000).
+- `SCAN` pages with a real cursor and honours `MATCH`, `COUNT`, and `TYPE`. Before, it returned every key at once.
+- New `RANDOMKEY`. `DEL` and `EXISTS` accept several keys (before, only the first was used).
+- The unknown-command error matches Redis: the name as sent, then `, with args beginning with:` and the arguments.
+
+Dashboard (v0.2.0)
+- Login with user name and password. Each browser session gets its own authenticated connection, kept server-side
+  behind an `HttpOnly`, `SameSite=Strict` cookie; logout and a 30-minute idle timeout close it. Before, the backend
+  connected to whatever address a request header named and shared one connection among all browsers.
+- `REDISH_DASHBOARD_TARGETS` limits the servers a login may reach (default `localhost:6379,127.0.0.1:6379`;
+  compose sets `redish:6379`). Error messages are redacted of credentials. Removed the `cors` dependency.
+
+Telemetry
+- New metrics: `redish.auth.rejections` (by `reason`: `noauth`, `noperm`), `redish.storage.commit.duration`,
+  `redish.storage.commit.keys`, and `redish.storage.errors`. The Caching library's meter is collected for the
+  SQLite read cache (`cache_name` `redish-sqlite-NN`). New Grafana panels for storage, the read cache, and refused
+  commands, and new recommended alerts.
+
+Also in this release
 - Redish.Server runs on the 0.4.0 request path: Redis framing (inline commands, Redis's protocol errors, the POST
   and Host: guard), commands read from `Arguments`, each request executed in order on its connection's read loop,
   and replies appended to a per-connection `RespReplyBuffer` written once per batch on `RequestsParsed`. Before,

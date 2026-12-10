@@ -2,6 +2,7 @@ namespace Redish.Server.Telemetry
 {
     using System;
     using Microsoft.Extensions.Logging;
+    using Caching;
     using Radiant;
     using Redish.Server.Settings;
     using RedisResp;
@@ -115,6 +116,9 @@ namespace Redish.Server.Telemetry
             radiant.Sources.AddActivitySource(RedishTelemetry.ActivitySourceName);
             radiant.Sources.AddMeter(RespTelemetry.MeterName);
             radiant.Sources.AddActivitySource(RespTelemetry.ActivitySourceName);
+
+            // The SQLite read cache (Caching's LRUCache): metrics only. Its spans would add one per cached write.
+            radiant.Sources.AddMeter(CacheTelemetryNames.MeterName);
 
             radiant.Metrics.Enable = settings.EnableMetrics;
             radiant.Metrics.IncludeRuntime = true;
