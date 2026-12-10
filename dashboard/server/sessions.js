@@ -51,6 +51,11 @@ export function formatTarget(target) {
   return target.host.includes(':') ? `[${target.host}]:${target.port}` : `${target.host}:${target.port}`;
 }
 
+// What the login page may offer: a fixed list of servers, or free entry when any server is allowed.
+export function describeAllowList(allowList) {
+  return { any: allowList.any, targets: [...allowList.targets] };
+}
+
 export function isTargetAllowed(target, allowList) {
   return allowList.any || allowList.targets.has(formatTarget(target));
 }

@@ -1,12 +1,23 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
+import { allowedTargets } from '../utils/api';
 import './Login.css';
 
 export default function Login() {
   const navigate = useNavigate();
   const { connect, isConnecting, error, theme, toggleTheme, redisConnection: savedConnection } = useApp();
   const [connection, setConnection] = useState(savedConnection || 'localhost:6379');
+  // The servers the backend allows. A fixed list is offered as a dropdown, so the address never has to be guessed.
+  const [targets, setTargets] = useState(null);
+
+  useEffect(() => {
+    allowedTargets().then((allowed) => {
+      if (!allowed || allowed.any || allowed.targets.length === 0) return;
+      setTargets(allowed.targets);
+      setConnection((current) => (allowed.targets.includes(current) ? current : allowed.targets[0]));
+    });
+  }, []);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
 
@@ -45,24 +56,34 @@ export default function Login() {
 
         <form onSubmit={handleSubmit} className="login-form">
           <div className="form-group">
-            <label htmlFor="connection" className="form-label">Redis Server</label>
-            <input
-              type="text"
-              id="connection"
-              className="input"
-              placeholder="localhost:6379"
-              value={connection}
-              onChange={(e) => setConnection(e.target.value)}
-              required
-              autoFocus
-            />
-            <p className="form-hint">
-              Enter host:port (e.g., localhost:6379). Allowed servers are set by REDISH_DASHBOARD_TARGETS.
-            </p>
+            <label htmlFor="connection" className="form-label">Server</label>
+            {targets ? (
+              <select
+                id="connection"
+                className="input"
+                value={connection}
+                onChange={(e) => setConnection(e.target.value)}
+              >
+                {targets.map((target) => (
+                  <option key={target} value={target}>{target}</option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                id="connection"
+                className="input"
+                placeholder="localhost:6379"
+                value={connection}
+                onChange={(e) => setConnection(e.target.value)}
+                required
+                autoFocus
+              />
+            )}
           </div>
 
           <div className="form-group">
-            <label htmlFor="username" className="form-label">Username</label>
+            <label htmlFor="username" className="form-label">Username (optional)</label>
             <input
               type="text"
               id="username"
@@ -75,19 +96,16 @@ export default function Login() {
           </div>
 
           <div className="form-group">
-            <label htmlFor="password" className="form-label">Password</label>
+            <label htmlFor="password" className="form-label">Password (optional)</label>
             <input
               type="password"
               id="password"
               className="input"
-              placeholder="Leave empty when the server has no password"
               autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
-            <p className="form-hint">
-              Sent once to log in; the dashboard keeps it only in its server-side session.
-            </p>
+            <p className="form-hint">Leave both empty unless the server requires authentication.</p>
           </div>
 
           {error && (

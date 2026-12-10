@@ -6,6 +6,7 @@ import { existsSync } from 'fs';
 import { createTelemetry } from './telemetry.js';
 import {
   createSessionStore,
+  describeAllowList,
   isTargetAllowed,
   parseAllowList,
   parseTarget,
@@ -106,14 +107,20 @@ app.post('/api/session', async (req, res) => {
   }
 
   try {
+    // A failed login leaves the current session alone; a successful one replaces it.
+    const session = await sessions.create({ target, username, password });
     const previous = readSessionId(req.headers.cookie);
     if (previous) sessions.destroy(previous);
-    const session = await sessions.create({ target, username, password });
     res.setHeader('Set-Cookie', sessionCookie(session.id, { secure: secureCookies }));
     res.json({ connection: session.target, user: session.user });
   } catch (err) {
     res.status(401).json({ error: errorMessage(err) });
   }
+});
+
+// The servers a login may choose from (REDISH_DASHBOARD_TARGETS), so the login page offers them.
+app.get('/api/session/targets', (req, res) => {
+  res.json(describeAllowList(allowList));
 });
 
 // The current session, for a reloaded page.

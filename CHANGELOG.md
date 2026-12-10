@@ -35,7 +35,9 @@ Dashboard (v0.2.0)
   behind an `HttpOnly`, `SameSite=Strict` cookie; logout and a 30-minute idle timeout close it. Before, the backend
   connected to whatever address a request header named and shared one connection among all browsers.
 - `REDISH_DASHBOARD_TARGETS` limits the servers a login may reach (default `localhost:6379,127.0.0.1:6379`;
-  compose sets `redish:6379`). Error messages are redacted of credentials. Removed the `cors` dependency.
+  compose sets `redish:6379`), and the login page offers those servers as a list. User name and password are
+  optional. A failed login leaves the current session open. Error messages are redacted of credentials. Removed
+  the `cors` dependency.
 
 Telemetry
 - New metrics: `redish.auth.rejections` (by `reason`: `noauth`, `noperm`), `redish.storage.commit.duration`,

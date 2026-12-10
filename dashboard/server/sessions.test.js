@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {
   createSessionStore,
   isTargetAllowed,
+  describeAllowList,
   parseAllowList,
   parseTarget,
   readSessionId,
@@ -137,4 +138,10 @@ test('logout destroys the session and closes its connection', async () => {
   assert.equal(store.get(session.id), null);
   assert.ok(session.client.closed);
   assert.equal(store.destroy(session.id), false);
+});
+
+test('the login page is offered the allowed servers, or free entry for *', () => {
+  assert.deepEqual(describeAllowList(parseAllowList('redish:6379')), { any: false, targets: ['redish:6379'] });
+  assert.deepEqual(describeAllowList(parseAllowList(undefined)).targets, ['localhost:6379', '127.0.0.1:6379']);
+  assert.deepEqual(describeAllowList(parseAllowList('*')), { any: true, targets: [] });
 });

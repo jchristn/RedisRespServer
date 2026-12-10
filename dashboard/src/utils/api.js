@@ -49,6 +49,16 @@ export async function currentSession() {
   }
 }
 
+// The servers the backend allows: { any, targets }. Null when the backend cannot be reached.
+export async function allowedTargets() {
+  try {
+    const { response, data } = await call('/session/targets');
+    return response.ok ? data : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function logout() {
   try {
     await call('/session', { method: 'DELETE' });

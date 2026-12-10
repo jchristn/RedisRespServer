@@ -61,13 +61,29 @@
   color: var(--text-secondary);
   font-size: 14px;
   line-height: 1.6;
-  margin-bottom: 32px;
+  margin-bottom: 24px;
 }
 
 .login-form {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 12px;
+}
+
+.login-form .form-group {
+  margin-bottom: 0;
+}
+
+.login-form .form-label {
+  margin-bottom: 4px;
+}
+
+.login-form .form-hint {
+  margin: 0;
+}
+
+.login-btn {
+  margin-top: 4px;
 }
 
 .login-btn {

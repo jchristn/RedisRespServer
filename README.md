@@ -148,7 +148,8 @@ when nothing changes.
 ### Dashboard login
 
 The web dashboard (`dashboard/`, image `jchristn77/redish-ui`) logs in with a server address, user name, and
-password. The backend opens a connection for that browser session only, authenticated as that user, and keeps it in
+password; the user name and password are optional, for servers that require them. When `REDISH_DASHBOARD_TARGETS`
+lists servers, the login page offers them as a list. The backend opens a connection for that browser session only, authenticated as that user, and keeps it in
 a server-side session identified by an `HttpOnly`, `SameSite=Strict` cookie; the password is never stored in the
 browser. A session closes on logout or after 30 idle minutes.
 
