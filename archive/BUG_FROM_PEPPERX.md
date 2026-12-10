@@ -1,6 +1,6 @@
 # RedisRespServer: Redis-faithful request framing (inline commands, protocol errors, limits, performance)
 
-Status: implemented in RedisRespServer 0.4.0 (2026-12-10), together with archive/REDIS_RESP_SERVER_IMPROVEMENTS.md, which
+Status: implemented in RedisRespServer 0.4.0 (2026-12-10), together with REDIS_RESP_SERVER_IMPROVEMENTS.md (in this folder), which
 superseded the 0.2.3 target below. The framing rules here remain the normative specification for the parser; the
 test vectors run against `redis:8.12.1` from `docker/compose.test.yaml`. Every Redis behavior quoted was checked
 against a real `redis:8.12.1` container on 2026-12-06 (see Appendix B).

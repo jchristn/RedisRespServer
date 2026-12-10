@@ -56,7 +56,7 @@ This is a .NET 8.0 solution implementing a Redis RESP (Redis Serialization Proto
 - `RespReplyBuffer.cs` - pooled reply builder for hosts
 - `RespDataType.cs` and the `...EventArgs.cs` files - data types and event arguments (one type per file)
 
-The framing rules are normative in `../BUG_FROM_PEPPERX.md` (Redis 8.12.1 behavior). When changing the parser, run
+The framing rules are normative in `../archive/BUG_FROM_PEPPERX.md` (Redis 8.12.1 behavior). When changing the parser, run
 the `RespInlineProtocol` suite with the pinned Redis up (`docker compose -f ../docker/compose.test.yaml up -d --wait`)
 so each vector is checked against Redis too.
 
