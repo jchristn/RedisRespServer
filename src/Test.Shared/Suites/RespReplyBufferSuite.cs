@@ -1,6 +1,7 @@
 namespace Test.Shared.Suites
 {
     using System;
+    using System.Buffers;
     using System.Collections.Generic;
     using System.IO;
     using System.Net;
@@ -82,7 +83,7 @@ namespace Test.Shared.Suites
                     Check.Throws<ObjectDisposedException>(() => buffer.AppendInteger(1));
                 }),
 
-                Cases.Async(SuiteId, "write-bulk-identical", "WriteBulkAsync at 65535, 65536, and 1 MiB gives the same bytes as AppendBulk", async ct =>
+                Cases.Async(SuiteId, "bulk-by-reference-identical", "AppendBulk of an array at 0, 65535, 65536, and 1 MiB gives the same bytes as a copy, with Flush, FlushAsync, WrittenSequence, and CopyTo", async ct =>
                 {
                     foreach (int size in new int[] { 0, 65535, 65536, 1048576 })
                     {
@@ -93,21 +94,83 @@ namespace Test.Shared.Suites
                         using (MemoryStream stream = new MemoryStream())
                         {
                             buffer.AppendInteger(1);
-                            buffer.AppendBulk(value);
+                            buffer.AppendBulk(value.AsSpan());
                             buffer.AppendInteger(2);
+                            Check.False(buffer.HasReferences, "a span is always copied");
                             await buffer.FlushAsync(stream);
                             expected = stream.ToArray();
                         }
 
+                        bool referenced = size >= RespReplyBuffer.DirectWriteThreshold;
                         using (RespReplyBuffer buffer = new RespReplyBuffer())
-                        using (MemoryStream stream = new MemoryStream())
                         {
                             buffer.AppendInteger(1);
-                            await buffer.WriteBulkAsync(stream, value);
+                            buffer.AppendBulk(value);
                             buffer.AppendInteger(2);
-                            await buffer.FlushAsync(stream);
-                            Check.True(stream.ToArray().AsSpan().SequenceEqual(expected), "size " + size);
+                            Check.Equal(referenced, buffer.HasReferences, "held by reference at size " + size);
+                            Check.Equal(expected.Length, buffer.Length, "Length counts the referenced value");
+                            Check.True(buffer.WrittenSequence.ToArray().AsSpan().SequenceEqual(expected), "WrittenSequence, size " + size);
+                            byte[] copied = new byte[expected.Length];
+                            buffer.CopyTo(copied);
+                            Check.True(copied.AsSpan().SequenceEqual(expected), "CopyTo, size " + size);
+                            Check.False(buffer.TryCopyTo(new byte[expected.Length - 1]), "TryCopyTo a short destination");
+                            if (referenced) Check.Throws<InvalidOperationException>(() => { int n = buffer.WrittenSpan.Length; }, "WrittenSpan is not contiguous");
+
+                            using (MemoryStream stream = new MemoryStream())
+                            {
+                                buffer.Flush(stream);
+                                Check.True(stream.ToArray().AsSpan().SequenceEqual(expected), "Flush, size " + size);
+                            }
+
+                            Check.Equal(0, buffer.Length, "empty after flush");
+                            Check.False(buffer.HasReferences, "references released by the flush");
+
+                            using (MemoryStream stream = new MemoryStream())
+                            {
+                                buffer.AppendInteger(1);
+                                buffer.AppendBulk(new ReadOnlyMemory<byte>(value));
+                                buffer.AppendInteger(2);
+                                await buffer.FlushAsync(stream);
+                                Check.True(stream.ToArray().AsSpan().SequenceEqual(expected), "FlushAsync of memory, size " + size);
+                            }
+
+                            buffer.AppendBulk(value);
+                            buffer.Clear();
+                            Check.False(buffer.HasReferences, "Clear releases references");
+                            Check.Equal(0, buffer.Length, "Clear empties");
                         }
+                    }
+                }),
+
+                Cases.Async(SuiteId, "bulk-by-reference-order", "Several referenced values between small replies flush in order", async ct =>
+                {
+                    byte[] a = new byte[70000];
+                    byte[] b = new byte[100000];
+                    new Random(1).NextBytes(a);
+                    new Random(2).NextBytes(b);
+                    byte[] expected;
+                    using (RespReplyBuffer buffer = new RespReplyBuffer())
+                    using (MemoryStream stream = new MemoryStream())
+                    {
+                        buffer.AppendSimpleString("OK");
+                        buffer.AppendBulk(a.AsSpan());
+                        buffer.AppendBulk(b.AsSpan());
+                        buffer.AppendArrayHeader(1);
+                        buffer.AppendBulk(a.AsSpan());
+                        await buffer.FlushAsync(stream);
+                        expected = stream.ToArray();
+                    }
+
+                    using (RespReplyBuffer buffer = new RespReplyBuffer())
+                    using (MemoryStream stream = new MemoryStream())
+                    {
+                        buffer.AppendSimpleString("OK");
+                        buffer.AppendBulk(a);
+                        buffer.AppendBulk(b);
+                        buffer.AppendArrayHeader(1);
+                        buffer.AppendBulk(a);
+                        buffer.Flush(stream);
+                        Check.True(stream.ToArray().AsSpan().SequenceEqual(expected), "same bytes, same order");
                     }
                 }),
 
@@ -130,7 +193,7 @@ namespace Test.Shared.Suites
                                 Task<byte[]> read = ReadAllAsync(reader.GetStream(), value.Length + 12);
                                 using (RespReplyBuffer buffer = new RespReplyBuffer())
                                 {
-                                    await buffer.WriteBulkAsync(writer.GetStream(), value);
+                                    buffer.AppendBulk(value);
                                     await buffer.FlushAsync(writer.GetStream());
                                 }
 
@@ -148,28 +211,30 @@ namespace Test.Shared.Suites
                     }
                 }),
 
-                Cases.Async(SuiteId, "write-bulk-allocation", "WriteBulkAsync of a 1 MiB value allocates no payload-sized array (Release)", async ct =>
+                Cases.Async(SuiteId, "bulk-by-reference-allocation", "Appending and flushing a 1 MiB array allocates no payload-sized array (Release)", async ct =>
                 {
                     byte[] value = new byte[1048576];
                     using (RespReplyBuffer buffer = new RespReplyBuffer())
                     {
-                        await buffer.WriteBulkAsync(Stream.Null, value);
-                        await buffer.FlushAsync(Stream.Null);
+                        buffer.AppendBulk(value);
+                        buffer.Flush(Stream.Null);
                         long before = GC.GetAllocatedBytesForCurrentThread();
-                        ValueTask write = buffer.WriteBulkAsync(Stream.Null, value);
+                        buffer.AppendBulk(value);
+                        buffer.Flush(Stream.Null);
                         long after = GC.GetAllocatedBytesForCurrentThread();
-                        await write;
-                        await buffer.FlushAsync(Stream.Null);
-                        Console.WriteLine("    WriteBulkAsync 1 MiB: " + (after - before) + " bytes allocated");
+                        Console.WriteLine("    AppendBulk 1 MiB by reference: " + (after - before) + " bytes allocated");
                         if (Release) Check.True(after - before < 1024, "allocated " + (after - before));
+                        Check.True(buffer.Length == 0, "flushed");
                     }
+
+                    await Task.CompletedTask;
                 }),
 
                 Cases.Async(SuiteId, "shrink", "A buffer that grew above 64 KiB is returned after the flush", async ct =>
                 {
                     using (RespReplyBuffer buffer = new RespReplyBuffer())
                     {
-                        buffer.AppendBulk(new byte[200000]);
+                        buffer.AppendBulk(new byte[200000].AsSpan());
                         await buffer.FlushAsync(Stream.Null);
                         buffer.AppendInteger(1);
                         using (MemoryStream stream = new MemoryStream())

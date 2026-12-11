@@ -94,6 +94,7 @@ namespace Test.Shared.Suites
                         {
                             Check.True(await harness.WaitForConnectedCountAsync(1, _Timeout));
                             ClientInfo info = harness.Listener.RetrieveClients().Single();
+                            Check.True(await WaitUntil(() => info.Metadata.ContainsKey("tenant")), "metadata set by the connect handler");
                             Check.Equal("t-" + harness.Port, (string)info.Metadata["tenant"], "metadata set at connect");
                         }
                     }

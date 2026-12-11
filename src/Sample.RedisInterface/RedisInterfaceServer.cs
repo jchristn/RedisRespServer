@@ -252,7 +252,11 @@ namespace Sample.RedisInterface
         {
             try
             {
-                if (e.Value is not object[] arrayData || arrayData.Length == 0) return;
+                // Requests carry their arguments as bytes; this sample works with strings, so it decodes them
+                // explicitly (Latin-1 keeps every byte).
+                if (e.Arguments == null || e.Arguments.Count == 0) return;
+                object[] arrayData = new object[e.Arguments.Count];
+                for (int i = 0; i < arrayData.Length; i++) arrayData[i] = System.Text.Encoding.Latin1.GetString(e.Arguments[i]);
 
                 // Convert array elements to strings and process as Redis command
                 List<string> commandArgs = new List<string>();

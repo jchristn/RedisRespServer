@@ -2,6 +2,7 @@ namespace Test.Shared.Suites
 {
     using System;
     using System.Collections.Generic;
+    using System.Text;
     using System.Threading;
     using System.Threading.Tasks;
     using RedisResp;
@@ -104,10 +105,19 @@ namespace Test.Shared.Suites
                 Cases.Async(SuiteId, "array", "Array (*) parses to an object array of its elements", async ct =>
                 {
                     RespDataReceivedEventArgs e = await SendAndReceive("*2\r\n$3\r\nfoo\r\n$3\r\nbar\r\n", RespDataType.Array);
+                    Check.Null(e.Value, "a request's Value is null by default (DecodeValues is false)");
+                    Check.Equal(2, e.Arguments.Count);
+                    Check.Equal("foo", Encoding.ASCII.GetString(e.Arguments[0]));
+                    Check.Equal("bar", Encoding.ASCII.GetString(e.Arguments[1]));
+                }),
+
+                Cases.Async(SuiteId, "array-decode-values", "With DecodeValues on, a request's Value is an object array of Latin-1 strings", async ct =>
+                {
+                    RespDataReceivedEventArgs e = await SendAndReceive("*2\r\n$3\r\nfoo\r\n$3\r\nb\xffr\r\n", RespDataType.Array, new RespListenerSettings { DecodeValues = true });
                     object[] arr = (object[])e.Value;
                     Check.Equal(2, arr.Length);
                     Check.Equal("foo", (string)arr[0]);
-                    Check.Equal("bar", (string)arr[1]);
+                    Check.Equal("b\u00ffr", (string)arr[1]);
                 }),
 
                 Cases.Async(SuiteId, "array-mixed", "Array with mixed element types parses each element", async ct =>
@@ -161,9 +171,9 @@ namespace Test.Shared.Suites
         /// <param name="wire">The exact bytes (as a Latin1 string) to send.</param>
         /// <param name="expected">The RESP data type expected to be raised.</param>
         /// <returns>The captured event.</returns>
-        private static async Task<RespDataReceivedEventArgs> SendAndReceive(string wire, RespDataType expected)
+        private static async Task<RespDataReceivedEventArgs> SendAndReceive(string wire, RespDataType expected, RespListenerSettings settings = null)
         {
-            using (ListenerHarness harness = await ListenerHarness.StartAsync())
+            using (ListenerHarness harness = await ListenerHarness.StartAsync(settings))
             using (RespRawClient client = await harness.ConnectClientAsync())
             {
                 await client.SendAsync(wire);

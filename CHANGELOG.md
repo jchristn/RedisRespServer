@@ -2,6 +2,37 @@
 
 Notes from current version:
 
+RedisRespServer 0.6.0 and Redish.Server v0.6.0 (images `jchristn77/redish:v0.6.0` and `jchristn77/redish-ui:v0.6.0`)
+
+Library: bytes first. Breaking changes, with migration below.
+- `RespRequest.TakeArgument(int)` and `OwnedRespRequest.TakeArgument(int)` replace `TryTakeOwned`. One call keeps an
+  argument at the lowest cost: an argument received into its own array is handed over without a copy, any other is
+  copied once into an array of its exact length. Each argument can be taken once; a second take throws
+  `InvalidOperationException`.
+- New `RespListenerSettings.OwnedBulkThreshold` (default 16384, minimum 1024): the size from which a bulk string is
+  received into its own array. It was a fixed 16 KiB.
+- `RespListenerSettings.DecodeValues` defaults to `false`. Requests no longer carry Latin-1 strings in
+  `RespDataReceivedEventArgs.Value` (two bytes per byte, one string per argument) unless a host opts in; read
+  `Arguments`, or `RequestReceived` for no copies. Values that are not requests are still decoded.
+- `RespReplyBuffer.AppendBulk(byte[])` and `AppendBulk(ReadOnlyMemory<byte>)`: a value of `DirectWriteThreshold`
+  (64 KiB) or more is held by reference and written from the caller's memory at flush, in order with the other
+  replies, so a stored value goes out with no copy. New `HasReferences` and `WrittenSequence`; `CopyTo` and
+  `TryCopyTo` include referenced values; `WrittenSpan` and `WrittenMemory` throw while a value is held by reference.
+  `WriteBulkAsync`, which wrote around the buffer, is removed.
+- `RespInterface`'s 18 functional handlers (`ArrayHandler`, `DataHandler`, `SimpleStringHandler`, ...) are
+  `Action<RespDataReceivedEventArgs>`. They were `Func<RespDataReceivedEventArgs, string>` with the result ignored.
+
+Migrating from 0.5.0
+- `request.TryTakeOwned(i, out byte[] v) ? v : request.ToArray(i)` becomes `request.TakeArgument(i)`.
+- `buffer.WriteBulkAsync(stream, value)` becomes `buffer.AppendBulk(value)`, then the usual `Flush`/`FlushAsync`. The
+  value must not change until the flush.
+- Code that reads a request's `e.Value` either reads `e.Arguments`, or sets `DecodeValues = true`.
+- `handler = e => { ...; return null; }` becomes `handler = e => { ... }`.
+- `AppendBulk(array)` with an array of 64 KiB or more that changes before the flush: append `array.AsSpan()` (always
+  copied) instead.
+
+---
+
 RedisRespServer 0.5.0 and Redish.Server v0.5.0 (images `jchristn77/redish:v0.5.0` and `jchristn77/redish-ui:v0.5.0`)
 
 Library

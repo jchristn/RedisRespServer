@@ -10,9 +10,10 @@ namespace RedisResp
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Storage: arguments shorter than 16 KiB, and the wire bytes when the view had them, are copied once into one
-    /// buffer rented from <see cref="ArrayPool{T}.Shared"/>, with an offsets table rented the same way. Arguments of
-    /// 16 KiB and more keep the array they were received into, moved in without a copy. A host that detaches every
+    /// Storage: arguments that were slices of the receive buffer, and the wire bytes when the view had them, are
+    /// copied once into one buffer rented from <see cref="ArrayPool{T}.Shared"/>, with an offsets table rented the
+    /// same way. Arguments received into their own array (<see cref="RespListenerSettings.OwnedBulkThreshold"/> bytes
+    /// or more) keep it, moved in without a copy. A host that detaches every
     /// request therefore allocates no array per command for small arguments once the pool is warm.
     /// </para>
     /// <para>
@@ -188,25 +189,33 @@ namespace RedisResp
         }
 
         /// <summary>
-        /// Takes an argument that has its own array (16 KiB or more), without a copy. Succeeds once per argument; the
-        /// argument stays readable through this request.
+        /// Takes one argument as an array the caller owns, at the lowest cost: an argument that has its own array
+        /// (<see cref="RespListenerSettings.OwnedBulkThreshold"/> bytes or more) is handed over without a copy, and any
+        /// other argument is copied once into an array of exactly its length.
         /// </summary>
+        /// <remarks>
+        /// Each argument can be taken once. After an argument is taken, reading it through this request reads the
+        /// caller's array.
+        /// </remarks>
         /// <param name="index">The argument index, 0 for the command.</param>
-        /// <param name="value">The argument's array, which the caller now owns; null when the call fails.</param>
-        /// <returns>True when the argument had its own array and was not taken before.</returns>
+        /// <returns>The argument's bytes, which the caller owns.</returns>
         /// <exception cref="ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
-        /// <exception cref="InvalidOperationException">Thrown when the request was disposed.</exception>
-        public bool TryTakeOwned(int index, out byte[] value)
+        /// <exception cref="InvalidOperationException">Thrown when the request was disposed, or the argument was already
+        /// taken.</exception>
+        public byte[] TakeArgument(int index)
         {
             EnsureValid();
             CheckIndex(index);
-            value = null;
-            if (_Table[2 * index] >= 0) return false;
             if (_Taken == null) _Taken = new bool[_Count];
-            if (_Taken[index]) return false;
+            if (_Taken[index]) throw new InvalidOperationException("Argument " + index + " was already taken.");
             _Taken[index] = true;
-            value = _Owned[index];
-            return true;
+            if (_Table[2 * index] < 0) return _Owned[index];
+
+            ReadOnlyMemory<byte> memory = GetMemoryUnchecked(index);
+            if (memory.Length == 0) return Array.Empty<byte>();
+            byte[] copy = GC.AllocateUninitializedArray<byte>(memory.Length);
+            memory.Span.CopyTo(copy);
+            return copy;
         }
 
         /// <summary>

@@ -281,12 +281,8 @@ RespInterface respInterface = new RespInterface(listener);
 // Traditional event-driven approach
 respInterface.ArrayReceived += HandleRedisCommand;
 
-// Or functional approach. The returned string is ignored: write replies to ClientInfo.Stream.
-respInterface.ArrayHandler = (e) =>
-{
-    HandleRedisCommand(respInterface, e);
-    return null;
-};
+// Or functional approach: an Action. Write replies to ClientInfo.Stream (or a RespReplyBuffer).
+respInterface.ArrayHandler = (e) => HandleRedisCommand(respInterface, e);
 
 await respInterface.StartAsync();
 ```
@@ -450,7 +446,8 @@ listener.ArrayReceived += (sender, e) =>
 ```
 
 `Arguments` is set for requests (a multibulk of bulk strings, or an inline command), and null for other typed
-arrays. `Value` still holds strings (Latin-1, one character per byte) unless `DecodeValues` is false.
+arrays. A request's `Value` is null unless `DecodeValues` is true, which adds a Latin-1 string (one character per
+byte) per argument; read `Arguments` instead.
 `DataReceived` is raised once for every dispatched message, after its typed event.
 
 ## Protocol Errors
@@ -504,13 +501,14 @@ reply, as Redis does to stop cross-protocol attacks from web browsers. `Protocol
 | `MaxMultibulkLength` | 2,147,483,647 | Most elements in one request. |
 | `AuthenticationRequired` | null | `Func<Guid, bool>`: when it returns true for a connection, the unauthenticated limits apply (10 elements, 16 KiB bulk strings). |
 | `ValidateBulkTerminator` | false | Require CRLF after every bulk payload. Redis skips those two bytes without checking them. |
-| `DecodeValues` | true | Build `Value` strings for requests. Turn off when you read `Arguments` or `RequestReceived` only. |
+| `DecodeValues` | false | Also give requests a `Value` of Latin-1 strings. Off by default: read `Arguments`, or `RequestReceived` with no copies. |
+| `OwnedBulkThreshold` | 16384 | Bulk strings of at least this many bytes (minimum 1024) are received into their own array, which `TakeArgument` hands over without a copy. |
 | `RetainMessageBytes` | true | Keep `MessageBytes`, the wire bytes of each message. |
 | `ListenAddress` | `IPAddress.Any` | The address to bind. `IPAddress.IPv6Any` accepts IPv4 too. |
 | `ListenBacklog` | 512 | Pending connections the operating system queues. |
 | `NoDelay` | true | Set `TCP_NODELAY` on accepted connections. |
 
-A bulk string of 16 KiB or more is received into an array of its declared length, straight from the socket
+A bulk string of `OwnedBulkThreshold` bytes or more (16 KiB by default) is received into an array of its declared length, straight from the socket
 when nothing else is buffered, and handed to `Arguments` without another copy. Parsing is linear in the request
 size: 100,000 arguments parse in about 7 ms.
 
@@ -544,8 +542,12 @@ listener.ClientDisconnected += (sender, e) =>
 };
 ```
 
-`WriteBulkAsync(stream, value)` writes a bulk reply of 64 KiB or more straight from your array, with no copy
-into the buffer. The array must not change until the returned task completes.
+`AppendBulk(byte[])` and `AppendBulk(ReadOnlyMemory<byte>)` copy a value shorter than
+`RespReplyBuffer.DirectWriteThreshold` (64 KiB). A longer value is not copied: the buffer holds a reference and
+the flush writes it from your memory, in order with the other replies. It must not change until the next flush or
+`Clear`, so store values immutably (replace an array instead of changing it in place). `AppendBulk(ReadOnlySpan<byte>)`
+always copies. With a value held by reference the written bytes are not contiguous: `HasReferences` is true, and
+`WrittenSequence` or `CopyTo` read them.
 
 ### Reply writer: RESP3 types and serializers
 
@@ -586,15 +588,15 @@ listener.RequestReceived += (sender, e) =>
     if (request.Count == 3 && command.SequenceEqual("SET"u8))
     {
         string key = Encoding.UTF8.GetString(request[1]);
-        byte[] value = request.TryTakeOwned(2, out byte[] owned) ? owned : request.ToArray(2);
-        store[key] = value;
+        store[key] = request.TakeArgument(2);   // its own array when large, one exact copy otherwise
     }
 };
 ```
 
 A `RespRequest` is valid until `RequestsParsed` for its batch; reading it later throws
-`InvalidOperationException`. `TryTakeOwned` hands over an argument that was received into its own array (bulk
-strings of 16 KiB or more) without copying. With only `RequestReceived` subscribed (no `ArrayReceived` or
+`InvalidOperationException`. `TakeArgument(i)` is the one way to keep an argument: an argument received into its
+own array (`OwnedBulkThreshold`, 16 KiB by default) is handed over without a copy, and a shorter one is copied once.
+Each argument can be taken once. With only `RequestReceived` subscribed (no `ArrayReceived` or
 `DataReceived`), the library allocates nothing per request. `RespInterface` subscribes to the listener's
 `ArrayReceived` and `DataReceived` only while one of its own array or data events or handlers is set, so a
 `RespInterface` host that reads `RequestReceived` alone gets the same.
@@ -603,7 +605,7 @@ strings of 16 KiB or more) without copying. With only `RequestReceived` subscrib
 
 `Detach()` turns the view into an `OwnedRespRequest` with the same read API, for a command queue, a worker pool,
 `MULTI`, or replication. Small arguments and the wire bytes are copied once into one pooled buffer; arguments of
-16 KiB or more are moved in without a copy. Dispose it to return the buffer.
+`OwnedBulkThreshold` bytes or more are moved in without a copy. Dispose it to return the buffer.
 
 ```csharp
 listener.RequestReceived += (s, e) =>
@@ -617,7 +619,7 @@ foreach (OwnedRespRequest request in queue.GetConsumingEnumerable())
     using (request)
     {
         ReadOnlySpan<byte> command = request[0];
-        // ... execute; request.TryTakeOwned(2, out byte[] big) keeps a large value without a copy
+        // ... execute; request.TakeArgument(2) keeps a value (a large one without a copy)
     }
 }
 ```

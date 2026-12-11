@@ -13,12 +13,13 @@ namespace RedisResp
     /// <see cref="RespListener.RequestsParsed"/> event of the same batch has been raised and its handlers have
     /// returned. After that the listener reuses the receive buffer and this instance. Reading an invalidated request
     /// throws <see cref="InvalidOperationException"/>; a reference kept until the instance is reused for a later
-    /// request sees that request instead. To keep an argument, call <see cref="ToArray"/> or <see cref="TryTakeOwned"/>;
-    /// to keep the whole request, call <see cref="Detach"/>.
+    /// request sees that request instead. To keep an argument, call <see cref="TakeArgument"/>; to keep the whole
+    /// request, call <see cref="Detach"/>.
     /// </para>
     /// <para>
-    /// Bulk strings of 16 KiB and more are received into their own array, which <see cref="TryTakeOwned"/> hands
-    /// over without a copy. Shorter arguments are slices of the receive buffer.
+    /// Bulk strings of <see cref="RespListenerSettings.OwnedBulkThreshold"/> bytes or more (16 KiB by default) are
+    /// received into their own array, which <see cref="TakeArgument"/> hands over without a copy. Shorter arguments
+    /// are slices of the receive buffer, which <see cref="TakeArgument"/> copies once.
     /// </para>
     /// <para>This type is not thread-safe.</para>
     /// </remarks>
@@ -187,22 +188,32 @@ namespace RedisResp
         }
 
         /// <summary>
-        /// Takes an argument that was received into its own array, without a copy. Succeeds once per argument.
+        /// Takes one argument as an array the caller owns, at the lowest cost: an argument received into its own array
+        /// (<see cref="RespListenerSettings.OwnedBulkThreshold"/> bytes or more) is handed over without a copy, and any
+        /// other argument is copied once into an array of exactly its length.
         /// </summary>
+        /// <remarks>
+        /// Each argument can be taken once. After an argument is taken, reading it through this request reads the
+        /// caller's array.
+        /// </remarks>
         /// <param name="index">The argument index, 0 for the command.</param>
-        /// <param name="value">The argument's array, which the caller now owns; null when the call fails.</param>
-        /// <returns>True when the argument had its own array and was not taken before.</returns>
+        /// <returns>The argument's bytes, which the caller owns.</returns>
         /// <exception cref="ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
-        /// <exception cref="InvalidOperationException">Thrown when the request is no longer valid.</exception>
-        public bool TryTakeOwned(int index, out byte[] value)
+        /// <exception cref="InvalidOperationException">Thrown when the request is no longer valid, or the argument was
+        /// already taken (or moved into a detached request).</exception>
+        public byte[] TakeArgument(int index)
         {
             EnsureValid();
             CheckIndex(index);
-            value = null;
-            if (_Kind[index] != KindOwned || _Taken[index]) return false;
+            if (_Taken[index]) throw new InvalidOperationException("Argument " + index + " was already taken.");
             _Taken[index] = true;
-            value = _Owned[index];
-            return true;
+            if (_Kind[index] == KindOwned) return _Owned[index];
+
+            ReadOnlyMemory<byte> memory = GetMemoryUnchecked(index);
+            if (memory.Length == 0) return Array.Empty<byte>();
+            byte[] copy = GC.AllocateUninitializedArray<byte>(memory.Length);
+            memory.Span.CopyTo(copy);
+            return copy;
         }
 
         /// <summary>
@@ -211,13 +222,13 @@ namespace RedisResp
         /// </summary>
         /// <remarks>
         /// <para>
-        /// Arguments of 16 KiB and more, which already have their own array, are moved into the owned request without a
-        /// copy: <see cref="TryTakeOwned"/> fails for them afterwards. Everything else is copied once into a single
+        /// Arguments that already have their own array (<see cref="RespListenerSettings.OwnedBulkThreshold"/> bytes or more) are moved into the owned request without a
+        /// copy: <see cref="TakeArgument"/> throws for them afterwards. Everything else is copied once into a single
         /// buffer rented from <see cref="ArrayPool{T}.Shared"/>. When <see cref="Wire"/> is available, that buffer holds
         /// the wire bytes and the arguments are slices of them, so the wire costs no second copy.
         /// </para>
         /// <para>
-        /// An argument the host already took with <see cref="TryTakeOwned"/> is copied into its own array instead.
+        /// An argument the host already took with <see cref="TakeArgument"/> is copied into its own array instead.
         /// Dispose the owned request to return its buffers to the pool.
         /// </para>
         /// </remarks>
@@ -594,7 +605,7 @@ namespace RedisResp
 
         private void EnsureValid()
         {
-            if (!_Valid) throw new InvalidOperationException("The request is no longer valid: its batch ended. Copy arguments with ToArray or TryTakeOwned to keep them.");
+            if (!_Valid) throw new InvalidOperationException("The request is no longer valid: its batch ended. Keep arguments with TakeArgument or ToArray, or the whole request with Detach.");
         }
 
         private void CheckIndex(int index)

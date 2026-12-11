@@ -63,7 +63,7 @@ namespace Test.Shared.Suites
                         resp.ArrayReceived -= handler;
                         Check.False(listener.NeedsDataEventArgs, "ArrayReceived unsubscribed");
 
-                        resp.DataHandler = e => null;
+                        resp.DataHandler = e => { };
                         Check.True(listener.NeedsDataEventArgs, "DataHandler set");
                         resp.DataHandler = null;
                         Check.False(listener.NeedsDataEventArgs, "DataHandler cleared");
@@ -75,7 +75,7 @@ namespace Test.Shared.Suites
                         resp.DataReceived -= handler;
                         Check.False(listener.NeedsDataEventArgs, "all removed");
 
-                        resp.ArrayHandler = e => null;
+                        resp.ArrayHandler = e => { };
                     }
                 }),
 
@@ -125,7 +125,7 @@ namespace Test.Shared.Suites
                     {
                         string captured = null;
                         SemaphoreSlim signal = new SemaphoreSlim(0);
-                        iface.SimpleStringHandler = e => { captured = (string)e.Value; signal.Release(); return null; };
+                        iface.SimpleStringHandler = e => { captured = (string)e.Value; signal.Release(); };
 
                         await listener.StartAsync();
                         using (RespRawClient client = new RespRawClient())

@@ -34,7 +34,8 @@ namespace RedisResp
         /// - Boolean: bool
         /// - Array/Map/Set/Attribute/Push: object[] of element values (a map's keys and values alternate)
         /// - Null: null
-        /// For requests, null when <see cref="RespListenerSettings.DecodeValues"/> is false; use <see cref="Arguments"/>.
+        /// For requests, null unless <see cref="RespListenerSettings.DecodeValues"/> is true (it is false by default); read
+        /// <see cref="Arguments"/>.
         /// </value>
         public object Value { get; set; }
 
@@ -99,8 +100,8 @@ namespace RedisResp
         /// <value>
         /// Set for every request: an inline command, or an array whose elements are all non-null bulk strings (in
         /// <see cref="RespFramingEnum.Redis"/> framing every array is one). Otherwise null. A host may keep the arrays:
-        /// they are not copies of anything the listener reuses. Bulk strings of 16 KiB and more are the arrays they were
-        /// received into.
+        /// they are not copies of anything the listener reuses. Bulk strings of
+        /// <see cref="RespListenerSettings.OwnedBulkThreshold"/> bytes or more are the arrays they were received into.
         /// </value>
         public IReadOnlyList<byte[]> Arguments { get; set; } = null;
 

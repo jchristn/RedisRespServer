@@ -12,7 +12,7 @@ namespace RedisResp
     /// <para>
     /// The parser reads a window: the bytes of the receive buffer not yet consumed, starting at the message being
     /// parsed. It keeps its state between calls, so a message is never parsed again from its start, and it consumes
-    /// the window only when a message is complete, except that a bulk string of <see cref="RespWire.OwnedBulkThreshold"/>
+    /// the window only when a message is complete, except that a bulk string of <see cref="RespListenerSettings.OwnedBulkThreshold"/>
     /// bytes or more is received into its own array (allocated at its declared length) and its bytes, with everything
     /// before them, are consumed as they arrive. Shorter arguments of a request stay in the window and are handed out
     /// as slices (<see cref="RespRequest"/>).
@@ -469,7 +469,7 @@ namespace RedisResp
                 if (len > _Settings.GetMaxBulkLength()) return Fail(RespProtocolErrorEnum.InvalidBulkLength, 0);
                 if (len > RespWire.UnauthenticatedBulkMax && AuthenticationRequired()) return Fail(RespProtocolErrorEnum.UnauthenticatedBulkLength, 0);
 
-                if (_CopyOut || (!_ViewOnly && len >= RespWire.OwnedBulkThreshold))
+                if (_CopyOut || (!_ViewOnly && len >= _Settings.OwnedBulkThreshold))
                 {
                     StartOwnedBulk(ref w, ref consumed, (int)len, (byte)'$');
                 }
@@ -552,7 +552,7 @@ namespace RedisResp
                         {
                             if (len < 0 || len > _Settings.GetMaxBulkLength()) return Fail(RespProtocolErrorEnum.InvalidBulkLength, 0);
                             if (len > RespWire.UnauthenticatedBulkMax && AuthenticationRequired()) return Fail(RespProtocolErrorEnum.UnauthenticatedBulkLength, 0);
-                            if (len >= RespWire.OwnedBulkThreshold)
+                            if (len >= _Settings.OwnedBulkThreshold)
                             {
                                 StartOwnedBulk(ref w, ref consumed, (int)len, p);
                             }

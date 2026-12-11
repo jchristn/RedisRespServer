@@ -215,22 +215,24 @@ namespace Test.Shared.Suites
                                     Check.True(ReferenceEquals(segment.Array, moved.Array), "the same array: moved, not copied");
                                     Check.Equal(0, moved.Offset, "whole array");
                                     Check.Equal(big.Length, moved.Count, "whole array length");
-                                    Check.False(view.TryTakeOwned(3, out byte[] none), "the view no longer hands the array out");
+                                    Check.Throws<InvalidOperationException>(() => view.TakeArgument(3), "the view no longer hands the array out");
                                     Check.Equal("SET", Encoding.ASCII.GetString(o[0]), "small argument before");
                                     Check.Equal("key", Encoding.ASCII.GetString(o[2]), "small argument between");
                                     Check.Equal("EX", Encoding.ASCII.GetString(o[4]), "small argument after");
                                     Check.Equal(view.Wire.Length, o.Wire.Length, "Wire as the view's (split by the owned argument)");
                                     Check.True(o[3].SequenceEqual(big), "payload");
-                                    Check.True(o.TryTakeOwned(3, out byte[] taken), "the owned request hands the array out");
-                                    Check.True(ReferenceEquals(segment.Array, taken), "the same array again");
-                                    Check.False(o.TryTakeOwned(3, out byte[] again), "only once");
-                                    Check.False(o.TryTakeOwned(4, out byte[] small), "a small argument after the large one has no own array");
+                                    byte[] taken = o.TakeArgument(3);
+                                    Check.True(ReferenceEquals(segment.Array, taken), "the owned request hands the same array out");
+                                    Check.Throws<InvalidOperationException>(() => o.TakeArgument(3), "only once");
+                                    byte[] small = o.TakeArgument(4);
+                                    Check.Equal("EX", Encoding.ASCII.GetString(small), "a small argument is copied");
+                                    Check.False(MemoryMarshal.TryGetArray(o.GetMemory(4), out ArraySegment<byte> pooled) && ReferenceEquals(pooled.Array, small), "a copy, not the pooled buffer");
                                     o.Dispose();
                                 }
                                 else
                                 {
                                     // The host took the array first: Detach copies it instead.
-                                    Check.True(view.TryTakeOwned(1, out byte[] hostArray), "taken by the host");
+                                    byte[] hostArray = view.TakeArgument(1);
                                     OwnedRespRequest o = view.Detach();
                                     Check.True(MemoryMarshal.TryGetArray(o.GetMemory(1), out ArraySegment<byte> copied), "array-backed");
                                     Check.False(ReferenceEquals(hostArray, copied.Array), "copied, since the host owns the original");
@@ -316,7 +318,7 @@ namespace Test.Shared.Suites
                         Check.Throws<InvalidOperationException>(() => { long n = kept.Size; }, "Size");
                         Check.Throws<InvalidOperationException>(() => { bool b = kept.IsInline; }, "IsInline");
                         Check.Throws<InvalidOperationException>(() => kept.ToArray(0), "ToArray");
-                        Check.Throws<InvalidOperationException>(() => kept.TryTakeOwned(0, out byte[] x), "TryTakeOwned");
+                        Check.Throws<InvalidOperationException>(() => kept.TakeArgument(0), "TakeArgument");
                         kept.Dispose();
                     }
                 }),

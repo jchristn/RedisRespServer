@@ -88,7 +88,7 @@ namespace Test.Shared.Suites
                     }
                 }),
 
-                Cases.Async(SuiteId, "take-owned", "TryTakeOwned on a 1 MiB argument returns the array the reader allocated, once", async ct =>
+                Cases.Async(SuiteId, "take-argument", "TakeArgument hands over a 1 MiB argument's own array, once, and copies a small one", async ct =>
                 {
                     int port = PortAllocator.GetFreePort();
                     using (RespListener listener = new RespListener(port))
@@ -100,10 +100,12 @@ namespace Test.Shared.Suites
                             {
                                 RespRequest request = e.Request;
                                 Check.True(MemoryMarshal.TryGetArray(request.GetMemory(1), out ArraySegment<byte> segment), "array-backed");
-                                Check.True(request.TryTakeOwned(1, out byte[] taken), "owned");
-                                Check.True(ReferenceEquals(segment.Array, taken), "the same array");
+                                byte[] taken = request.TakeArgument(1);
+                                Check.True(ReferenceEquals(segment.Array, taken), "a large argument is handed over: the same array");
                                 Check.Equal(1048576, taken.Length, "exact length");
-                                Check.False(request.TryTakeOwned(1, out byte[] again), "only once");
+                                Check.Throws<InvalidOperationException>(() => request.TakeArgument(1), "only once");
+                                byte[] command = request.TakeArgument(0);
+                                Check.Equal("SET", Encoding.ASCII.GetString(command), "a small argument is copied once");
                                 Check.Equal(1048576, request[1].Length, "still readable during the event");
                                 done.TrySetResult(true);
                             }
@@ -120,6 +122,51 @@ namespace Test.Shared.Suites
                             await tcp.GetStream().WriteAsync(header, 0, header.Length, ct);
                             await tcp.GetStream().WriteAsync(new byte[1048576], 0, 1048576, ct);
                             await tcp.GetStream().WriteAsync(Encoding.ASCII.GetBytes("\r\n"), 0, 2, ct);
+                            Check.True(await Task.WhenAny(done.Task, Task.Delay(_Timeout)) == done.Task, "dispatched");
+                            await done.Task;
+                        }
+                    }
+                }),
+
+                Cases.Sync(SuiteId, "owned-threshold-setting", "OwnedBulkThreshold defaults to 16384 and rejects values below 1024", () =>
+                {
+                    RespListenerSettings settings = new RespListenerSettings();
+                    Check.Equal(16384, settings.OwnedBulkThreshold, "default");
+                    settings.OwnedBulkThreshold = 1024;
+                    Check.Equal(1024, settings.OwnedBulkThreshold, "minimum accepted");
+                    Check.Throws<ArgumentOutOfRangeException>(() => settings.OwnedBulkThreshold = 1023, "below the minimum");
+                    Check.False(new RespListenerSettings().DecodeValues, "DecodeValues defaults to false");
+                }),
+
+                Cases.Async(SuiteId, "owned-threshold-applies", "With OwnedBulkThreshold 1024, a 2000-byte argument is received into its own array and handed over without a copy", async ct =>
+                {
+                    int port = PortAllocator.GetFreePort();
+                    using (RespListener listener = new RespListener(port, new RespListenerSettings { OwnedBulkThreshold = 1024 }))
+                    {
+                        TaskCompletionSource<bool> done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        listener.RequestReceived += (s, e) =>
+                        {
+                            try
+                            {
+                                RespRequest request = e.Request;
+                                Check.True(MemoryMarshal.TryGetArray(request.GetMemory(2), out ArraySegment<byte> segment), "array-backed");
+                                Check.Equal(2000, segment.Array.Length, "its own array of exactly the argument's length");
+                                byte[] taken = request.TakeArgument(2);
+                                Check.True(ReferenceEquals(segment.Array, taken), "handed over, not copied");
+                                Check.True(taken.AsSpan().SequenceEqual(new byte[2000]), "bytes");
+                                done.TrySetResult(true);
+                            }
+                            catch (Exception ex)
+                            {
+                                done.TrySetException(ex);
+                            }
+                        };
+                        await listener.StartAsync();
+                        using (TcpClient tcp = new TcpClient())
+                        {
+                            await tcp.ConnectAsync(IPAddress.Loopback, port, ct);
+                            byte[] request = Encoding.ASCII.GetBytes("*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$2000\r\n" + new string('\0', 2000) + "\r\n");
+                            await tcp.GetStream().WriteAsync(request, 0, request.Length, ct);
                             Check.True(await Task.WhenAny(done.Task, Task.Delay(_Timeout)) == done.Task, "dispatched");
                             await done.Task;
                         }

@@ -225,8 +225,7 @@ namespace Test.Shared.Suites
                     Check.True(e.IsInline, "IsInline");
                     Check.Equal(2, e.Arguments.Count, "argument count");
                     Check.SequenceEqual(new byte[] { 0x61, 0x20, 0x62, 0x00, 0xFF, 0x0A }, e.Arguments[1], "argument bytes");
-                    object[] values = (object[])e.Value;
-                    Check.Equal("a b\0\u00ff\n", (string)values[1], "Value is the Latin-1 string of the bytes");
+                    Check.Null(e.Value, "no strings unless DecodeValues is on");
                     Check.Equal((long)e.MessageBytes.Length, e.MessageSize, "MessageSize");
                 }
             }));

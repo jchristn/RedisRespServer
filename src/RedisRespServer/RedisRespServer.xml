@@ -283,9 +283,10 @@
             </summary>
             <remarks>
             <para>
-            Storage: arguments shorter than 16 KiB, and the wire bytes when the view had them, are copied once into one
-            buffer rented from <see cref="P:System.Buffers.ArrayPool`1.Shared"/>, with an offsets table rented the same way. Arguments of
-            16 KiB and more keep the array they were received into, moved in without a copy. A host that detaches every
+            Storage: arguments that were slices of the receive buffer, and the wire bytes when the view had them, are
+            copied once into one buffer rented from <see cref="P:System.Buffers.ArrayPool`1.Shared"/>, with an offsets table rented the
+            same way. Arguments received into their own array (<see cref="P:RedisResp.RespListenerSettings.OwnedBulkThreshold"/> bytes
+            or more) keep it, moved in without a copy. A host that detaches every
             request therefore allocates no array per command for small arguments once the pool is warm.
             </para>
             <para>
@@ -368,16 +369,21 @@
             <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
             <exception cref="T:System.InvalidOperationException">Thrown when the request was disposed.</exception>
         </member>
-        <member name="M:RedisResp.OwnedRespRequest.TryTakeOwned(System.Int32,System.Byte[]@)">
+        <member name="M:RedisResp.OwnedRespRequest.TakeArgument(System.Int32)">
             <summary>
-            Takes an argument that has its own array (16 KiB or more), without a copy. Succeeds once per argument; the
-            argument stays readable through this request.
+            Takes one argument as an array the caller owns, at the lowest cost: an argument that has its own array
+            (<see cref="P:RedisResp.RespListenerSettings.OwnedBulkThreshold"/> bytes or more) is handed over without a copy, and any
+            other argument is copied once into an array of exactly its length.
             </summary>
+            <remarks>
+            Each argument can be taken once. After an argument is taken, reading it through this request reads the
+            caller's array.
+            </remarks>
             <param name="index">The argument index, 0 for the command.</param>
-            <param name="value">The argument's array, which the caller now owns; null when the call fails.</param>
-            <returns>True when the argument had its own array and was not taken before.</returns>
+            <returns>The argument's bytes, which the caller owns.</returns>
             <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
-            <exception cref="T:System.InvalidOperationException">Thrown when the request was disposed.</exception>
+            <exception cref="T:System.InvalidOperationException">Thrown when the request was disposed, or the argument was already
+            taken.</exception>
         </member>
         <member name="M:RedisResp.OwnedRespRequest.Dispose">
             <summary>
@@ -898,7 +904,8 @@
             - Boolean: bool
             - Array/Map/Set/Attribute/Push: object[] of element values (a map's keys and values alternate)
             - Null: null
-            For requests, null when <see cref="P:RedisResp.RespListenerSettings.DecodeValues"/> is false; use <see cref="P:RedisResp.RespDataReceivedEventArgs.Arguments"/>.
+            For requests, null unless <see cref="P:RedisResp.RespListenerSettings.DecodeValues"/> is true (it is false by default); read
+            <see cref="P:RedisResp.RespDataReceivedEventArgs.Arguments"/>.
             </value>
         </member>
         <member name="P:RedisResp.RespDataReceivedEventArgs.RawData">
@@ -952,8 +959,8 @@
             <value>
             Set for every request: an inline command, or an array whose elements are all non-null bulk strings (in
             <see cref="F:RedisResp.RespFramingEnum.Redis"/> framing every array is one). Otherwise null. A host may keep the arrays:
-            they are not copies of anything the listener reuses. Bulk strings of 16 KiB and more are the arrays they were
-            received into.
+            they are not copies of anything the listener reuses. Bulk strings of
+            <see cref="P:RedisResp.RespListenerSettings.OwnedBulkThreshold"/> bytes or more are the arrays they were received into.
             </value>
         </member>
         <member name="P:RedisResp.RespDataReceivedEventArgs.IsInline">
@@ -1096,7 +1103,7 @@
             <para>
             The parser reads a window: the bytes of the receive buffer not yet consumed, starting at the message being
             parsed. It keeps its state between calls, so a message is never parsed again from its start, and it consumes
-            the window only when a message is complete, except that a bulk string of <see cref="F:RedisResp.RespWire.OwnedBulkThreshold"/>
+            the window only when a message is complete, except that a bulk string of <see cref="P:RedisResp.RespListenerSettings.OwnedBulkThreshold"/>
             bytes or more is received into its own array (allocated at its declared length) and its bytes, with everything
             before them, are consumed as they arrive. Shorter arguments of a request stay in the window and are handed out
             as slices (<see cref="T:RedisResp.RespRequest"/>).
@@ -1440,43 +1447,43 @@
             <summary>
             Gets or sets the functional handler for simple string messages.
             </summary>
-            <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="P:RedisResp.ClientInfo.Stream"/>.</value>
+            <value>An action that takes RespDataReceivedEventArgs, or null if no handler is set. Write replies to <see cref="P:RedisResp.ClientInfo.Stream"/>.</value>
         </member>
         <member name="P:RedisResp.RespInterface.ErrorHandler">
             <summary>
             Gets or sets the functional handler for error messages.
             </summary>
-            <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="P:RedisResp.ClientInfo.Stream"/>.</value>
+            <value>An action that takes RespDataReceivedEventArgs, or null if no handler is set. Write replies to <see cref="P:RedisResp.ClientInfo.Stream"/>.</value>
         </member>
         <member name="P:RedisResp.RespInterface.IntegerHandler">
             <summary>
             Gets or sets the functional handler for integer messages.
             </summary>
-            <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="P:RedisResp.ClientInfo.Stream"/>.</value>
+            <value>An action that takes RespDataReceivedEventArgs, or null if no handler is set. Write replies to <see cref="P:RedisResp.ClientInfo.Stream"/>.</value>
         </member>
         <member name="P:RedisResp.RespInterface.BulkStringHandler">
             <summary>
             Gets or sets the functional handler for bulk string messages.
             </summary>
-            <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="P:RedisResp.ClientInfo.Stream"/>.</value>
+            <value>An action that takes RespDataReceivedEventArgs, or null if no handler is set. Write replies to <see cref="P:RedisResp.ClientInfo.Stream"/>.</value>
         </member>
         <member name="P:RedisResp.RespInterface.ArrayHandler">
             <summary>
             Gets or sets the functional handler for array messages.
             </summary>
-            <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="P:RedisResp.ClientInfo.Stream"/>.</value>
+            <value>An action that takes RespDataReceivedEventArgs, or null if no handler is set. Write replies to <see cref="P:RedisResp.ClientInfo.Stream"/>.</value>
         </member>
         <member name="P:RedisResp.RespInterface.NullHandler">
             <summary>
             Gets or sets the functional handler for null messages.
             </summary>
-            <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="P:RedisResp.ClientInfo.Stream"/>.</value>
+            <value>An action that takes RespDataReceivedEventArgs, or null if no handler is set. Write replies to <see cref="P:RedisResp.ClientInfo.Stream"/>.</value>
         </member>
         <member name="P:RedisResp.RespInterface.DataHandler">
             <summary>
             Gets or sets the functional handler for all data messages.
             </summary>
-            <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="P:RedisResp.ClientInfo.Stream"/>.</value>
+            <value>An action that takes RespDataReceivedEventArgs, or null if no handler is set. Write replies to <see cref="P:RedisResp.ClientInfo.Stream"/>.</value>
         </member>
         <member name="P:RedisResp.RespInterface.ClientConnectedAction">
             <summary>
@@ -2529,6 +2536,14 @@
             </summary>
             <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the value is below 1.</exception>
         </member>
+        <member name="P:RedisResp.RespListenerSettings.OwnedBulkThreshold">
+            <summary>
+            Gets or sets the size, in bytes, from which a request's bulk string is received into its own array rather than
+            read from the shared receive buffer. Such an argument is handed over without a copy by
+            <see cref="M:RedisResp.RespRequest.TakeArgument(System.Int32)"/>; a smaller one is copied once. Default 16384; at least 1024.
+            </summary>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the value is below 1024.</exception>
+        </member>
         <member name="P:RedisResp.RespListenerSettings.AuthenticationRequired">
             <summary>
             Gets or sets a function that returns true when a connection must still authenticate. For such a
@@ -2556,10 +2571,11 @@
         </member>
         <member name="P:RedisResp.RespListenerSettings.DecodeValues">
             <summary>
-            Gets or sets whether requests carry their arguments as strings in <see cref="P:RedisResp.RespDataReceivedEventArgs.Value"/>.
-            Default true. When false, requests have <c>Value = null</c> and only
-            <see cref="P:RedisResp.RespDataReceivedEventArgs.Arguments"/>, which saves one string per argument. Values that are not
-            requests are always decoded.
+            Gets or sets whether requests also carry their arguments as Latin-1 strings (one character per byte) in
+            <see cref="P:RedisResp.RespDataReceivedEventArgs.Value"/>. Default false: requests have <c>Value = null</c>, and their
+            arguments are read as bytes from <see cref="P:RedisResp.RespDataReceivedEventArgs.Arguments"/> or, without copies, from
+            <see cref="E:RedisResp.RespListener.RequestReceived"/>. Turning it on costs one string, at two bytes per byte, per
+            argument. Values that are not requests are always decoded.
             </summary>
         </member>
         <member name="P:RedisResp.RespListenerSettings.RetainMessageBytes">
@@ -2756,8 +2772,8 @@
         </member>
         <member name="T:RedisResp.RespReplyBuffer">
             <summary>
-            Builds RESP replies for one connection in a pooled buffer and writes them in one send, with large bulk replies
-            written straight from the caller's bytes.
+            Builds RESP replies for one connection in a pooled buffer and writes them in order, with large bulk values
+            written straight from the caller's memory.
             </summary>
             <remarks>
             <para>
@@ -2765,17 +2781,18 @@
             <see cref="E:RedisResp.RespListener.RequestsParsed"/>, writing to <see cref="P:RedisResp.ClientInfo.Stream"/>.
             </para>
             <para>
-            <see cref="M:RedisResp.RespReplyBuffer.WriteBulkAsync(System.IO.Stream,System.ReadOnlyMemory{System.Byte},System.Threading.CancellationToken)"/> appends a bulk reply below <see cref="F:RedisResp.RespReplyBuffer.DirectWriteThreshold"/>. At or above it, it
-            appends the length line, flushes the buffer, writes the value to the stream directly (no copy into a reply
-            buffer), and appends the CRLF for the next flush. The value must not change until the returned task completes:
-            a host whose stored value can be changed in place by another thread (<c>SETRANGE</c>, <c>APPEND</c>) passes a
-            copy or holds its lock across the call, and a host that queues output instead of awaiting must copy.
+            <see cref="M:RedisResp.RespReplyBuffer.AppendBulk(System.ReadOnlyMemory{System.Byte})"/> (and the <c>byte[]</c> overload) copies a value shorter than
+            <see cref="F:RedisResp.RespReplyBuffer.DirectWriteThreshold"/> into the buffer. A longer value is not copied: the buffer keeps a reference and
+            the flush writes it from the caller's memory, in order with the other replies. Such a value must not change
+            until the next <see cref="M:RedisResp.RespReplyBuffer.Flush(System.IO.Stream)"/>, <see cref="M:RedisResp.RespReplyBuffer.FlushAsync(System.IO.Stream,System.Threading.CancellationToken)"/>, or <see cref="M:RedisResp.RespReplyBuffer.Clear"/>: store values immutably
+            (replace the array instead of changing it in place), or append a copy.
             </para>
             <para>
             The buffer is an <see cref="T:System.Buffers.IBufferWriter`1"/>, so a serializer can write into it directly, and
             <see cref="M:RedisResp.RespReplyBuffer.BeginBulk"/> opens a bulk string whose length is written when the scope is disposed, so a serializer
             such as <c>Utf8JsonWriter</c> can write a bulk payload with no intermediate array. The bytes written are exposed
-            as <see cref="P:RedisResp.RespReplyBuffer.WrittenSpan"/> and <see cref="P:RedisResp.RespReplyBuffer.WrittenMemory"/>, and can be copied out or flushed synchronously.
+            as <see cref="P:RedisResp.RespReplyBuffer.WrittenSequence"/> (and, when no value is held by reference, <see cref="P:RedisResp.RespReplyBuffer.WrittenSpan"/> and
+            <see cref="P:RedisResp.RespReplyBuffer.WrittenMemory"/>), and can be copied out or flushed synchronously.
             </para>
             <para>
             The RESP3 writers (<see cref="M:RedisResp.RespReplyBuffer.AppendMapHeader(System.Int32)"/>, <see cref="M:RedisResp.RespReplyBuffer.AppendSetHeader(System.Int32)"/>, <see cref="M:RedisResp.RespReplyBuffer.AppendPushHeader(System.Int32)"/>,
@@ -2790,13 +2807,26 @@
         </member>
         <member name="F:RedisResp.RespReplyBuffer.DirectWriteThreshold">
             <summary>
-            Bulk replies of at least this many bytes are written straight from the caller's bytes by
-            <see cref="M:RedisResp.RespReplyBuffer.WriteBulkAsync(System.IO.Stream,System.ReadOnlyMemory{System.Byte},System.Threading.CancellationToken)"/>. Below it, an extra send costs more than the copy.
+            Bulk values of at least this many bytes, appended as memory or an array, are held by reference and written
+            straight from the caller's memory at flush. Below it, an extra write costs more than the copy.
             </summary>
         </member>
         <member name="P:RedisResp.RespReplyBuffer.Length">
             <summary>
-            Gets the number of bytes appended and not yet flushed.
+            Gets the number of bytes appended and not yet flushed, values held by reference included.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyBuffer.HasReferences">
+            <summary>
+            Gets whether the buffer holds a value by reference (see <see cref="F:RedisResp.RespReplyBuffer.DirectWriteThreshold"/>), so the written
+            bytes are not contiguous: read them with <see cref="P:RedisResp.RespReplyBuffer.WrittenSequence"/> or <see cref="M:RedisResp.RespReplyBuffer.CopyTo(System.Span{System.Byte})"/>.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyBuffer.WrittenSequence">
+            <summary>
+            Gets the bytes appended and not yet flushed as a sequence, values held by reference included; while a bulk
+            scope from <see cref="M:RedisResp.RespReplyBuffer.BeginBulk"/> is open, the replies completed before it. Valid until the next call that
+            appends, flushes, clears, or disposes.
             </summary>
         </member>
         <member name="P:RedisResp.RespReplyBuffer.Protocol">
@@ -2814,11 +2844,15 @@
             Gets the bytes appended and not yet flushed; while a bulk scope from <see cref="M:RedisResp.RespReplyBuffer.BeginBulk"/> is open, the
             replies completed before it. Valid until the next call that appends, flushes, clears, or disposes.
             </summary>
+            <exception cref="T:System.InvalidOperationException">Thrown when a value is held by reference
+            (<see cref="P:RedisResp.RespReplyBuffer.HasReferences"/>): use <see cref="P:RedisResp.RespReplyBuffer.WrittenSequence"/>.</exception>
         </member>
         <member name="P:RedisResp.RespReplyBuffer.WrittenSpan">
             <summary>
             Gets the bytes appended and not yet flushed, as <see cref="P:RedisResp.RespReplyBuffer.WrittenMemory"/> does.
             </summary>
+            <exception cref="T:System.InvalidOperationException">Thrown when a value is held by reference
+            (<see cref="P:RedisResp.RespReplyBuffer.HasReferences"/>): use <see cref="P:RedisResp.RespReplyBuffer.WrittenSequence"/>.</exception>
         </member>
         <member name="M:RedisResp.RespReplyBuffer.#ctor(System.Int32)">
             <summary>
@@ -2870,6 +2904,22 @@
             Appends a bulk string reply: <c>$length\r\n</c>, the bytes, <c>\r\n</c>.
             </summary>
             <param name="value">The bytes.</param>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.AppendBulk(System.ReadOnlyMemory{System.Byte})">
+            <summary>
+            Appends a bulk string reply from memory the caller keeps: copied when shorter than
+            <see cref="F:RedisResp.RespReplyBuffer.DirectWriteThreshold"/>, otherwise held by reference and written from <paramref name="value"/> at
+            flush, in order with the other replies.
+            </summary>
+            <param name="value">The bytes. A value held by reference must not change until the next flush or clear.</param>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.AppendBulk(System.Byte[])">
+            <summary>
+            Appends a bulk string reply from an array the caller keeps, as <see cref="M:RedisResp.RespReplyBuffer.AppendBulk(System.ReadOnlyMemory{System.Byte})"/>
+            does: copied when shorter than <see cref="F:RedisResp.RespReplyBuffer.DirectWriteThreshold"/>, otherwise held by reference.
+            </summary>
+            <param name="value">The bytes. An array held by reference must not change until the next flush or clear.</param>
+            <exception cref="T:System.ArgumentNullException">Thrown when value is null.</exception>
         </member>
         <member name="M:RedisResp.RespReplyBuffer.AppendNullBulk">
             <summary>
@@ -3046,17 +3096,6 @@
             <param name="stream">The stream, normally <see cref="P:RedisResp.ClientInfo.Stream"/>.</param>
             <param name="token">Cancellation token.</param>
             <returns>A task that completes when the bytes are written.</returns>
-            <exception cref="T:System.ArgumentNullException">Thrown when stream is null.</exception>
-        </member>
-        <member name="M:RedisResp.RespReplyBuffer.WriteBulkAsync(System.IO.Stream,System.ReadOnlyMemory{System.Byte},System.Threading.CancellationToken)">
-            <summary>
-            Adds a bulk string reply: appended below <see cref="F:RedisResp.RespReplyBuffer.DirectWriteThreshold"/>; at or above it, the buffer and
-            the length line are flushed and the value is written to the stream straight from <paramref name="value"/>.
-            </summary>
-            <param name="stream">The stream, normally <see cref="P:RedisResp.ClientInfo.Stream"/>.</param>
-            <param name="value">The bytes. They must not change until the returned task completes.</param>
-            <param name="token">Cancellation token.</param>
-            <returns>A task that completes when the value is appended or written. Its CRLF goes out with the next flush.</returns>
             <exception cref="T:System.ArgumentNullException">Thrown when stream is null.</exception>
         </member>
         <member name="M:RedisResp.RespReplyBuffer.Dispose">
@@ -3464,6 +3503,48 @@
             Drops a partly read reply and the last error, so the next call starts a new reply.
             </summary>
         </member>
+        <member name="T:RedisResp.RespReplyReference">
+            <summary>
+            A bulk value a <see cref="T:RedisResp.RespReplyBuffer"/> writes from the caller's memory instead of copying it: the value
+            goes out at <see cref="P:RedisResp.RespReplyReference.Position"/> in the buffered bytes.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyReference.Position">
+            <summary>
+            Gets the offset in the buffered bytes before which the value is written.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyReference.Value">
+            <summary>
+            Gets the value.
+            </summary>
+        </member>
+        <member name="M:RedisResp.RespReplyReference.#ctor(System.Int32,System.ReadOnlyMemory{System.Byte})">
+            <summary>
+            Initializes a new instance of the <see cref="T:RedisResp.RespReplyReference"/> struct.
+            </summary>
+            <param name="position">The offset in the buffered bytes before which the value is written.</param>
+            <param name="value">The value.</param>
+        </member>
+        <member name="T:RedisResp.RespReplySequenceSegment">
+            <summary>
+            One segment of <see cref="P:RedisResp.RespReplyBuffer.WrittenSequence"/>.
+            </summary>
+        </member>
+        <member name="M:RedisResp.RespReplySequenceSegment.#ctor(System.ReadOnlyMemory{System.Byte},System.Int64)">
+            <summary>
+            Initializes a new instance of the <see cref="T:RedisResp.RespReplySequenceSegment"/> class.
+            </summary>
+            <param name="memory">The segment's bytes.</param>
+            <param name="runningIndex">The total length of the segments before this one.</param>
+        </member>
+        <member name="M:RedisResp.RespReplySequenceSegment.Append(System.ReadOnlyMemory{System.Byte})">
+            <summary>
+            Appends the next segment and returns it.
+            </summary>
+            <param name="memory">The next segment's bytes.</param>
+            <returns>The next segment.</returns>
+        </member>
         <member name="T:RedisResp.RespReplyStatusEnum">
             <summary>
             The result of one call to <see cref="M:RedisResp.RespReplyReader.TryRead(System.ReadOnlySpan{System.Byte},System.Int32@)"/>.
@@ -3669,12 +3750,13 @@
             <see cref="E:RedisResp.RespListener.RequestsParsed"/> event of the same batch has been raised and its handlers have
             returned. After that the listener reuses the receive buffer and this instance. Reading an invalidated request
             throws <see cref="T:System.InvalidOperationException"/>; a reference kept until the instance is reused for a later
-            request sees that request instead. To keep an argument, call <see cref="M:RedisResp.RespRequest.ToArray(System.Int32)"/> or <see cref="M:RedisResp.RespRequest.TryTakeOwned(System.Int32,System.Byte[]@)"/>;
-            to keep the whole request, call <see cref="M:RedisResp.RespRequest.Detach"/>.
+            request sees that request instead. To keep an argument, call <see cref="M:RedisResp.RespRequest.TakeArgument(System.Int32)"/>; to keep the whole
+            request, call <see cref="M:RedisResp.RespRequest.Detach"/>.
             </para>
             <para>
-            Bulk strings of 16 KiB and more are received into their own array, which <see cref="M:RedisResp.RespRequest.TryTakeOwned(System.Int32,System.Byte[]@)"/> hands
-            over without a copy. Shorter arguments are slices of the receive buffer.
+            Bulk strings of <see cref="P:RedisResp.RespListenerSettings.OwnedBulkThreshold"/> bytes or more (16 KiB by default) are
+            received into their own array, which <see cref="M:RedisResp.RespRequest.TakeArgument(System.Int32)"/> hands over without a copy. Shorter arguments
+            are slices of the receive buffer, which <see cref="M:RedisResp.RespRequest.TakeArgument(System.Int32)"/> copies once.
             </para>
             <para>This type is not thread-safe.</para>
             </remarks>
@@ -3746,15 +3828,21 @@
             <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
             <exception cref="T:System.InvalidOperationException">Thrown when the request is no longer valid.</exception>
         </member>
-        <member name="M:RedisResp.RespRequest.TryTakeOwned(System.Int32,System.Byte[]@)">
+        <member name="M:RedisResp.RespRequest.TakeArgument(System.Int32)">
             <summary>
-            Takes an argument that was received into its own array, without a copy. Succeeds once per argument.
+            Takes one argument as an array the caller owns, at the lowest cost: an argument received into its own array
+            (<see cref="P:RedisResp.RespListenerSettings.OwnedBulkThreshold"/> bytes or more) is handed over without a copy, and any
+            other argument is copied once into an array of exactly its length.
             </summary>
+            <remarks>
+            Each argument can be taken once. After an argument is taken, reading it through this request reads the
+            caller's array.
+            </remarks>
             <param name="index">The argument index, 0 for the command.</param>
-            <param name="value">The argument's array, which the caller now owns; null when the call fails.</param>
-            <returns>True when the argument had its own array and was not taken before.</returns>
+            <returns>The argument's bytes, which the caller owns.</returns>
             <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
-            <exception cref="T:System.InvalidOperationException">Thrown when the request is no longer valid.</exception>
+            <exception cref="T:System.InvalidOperationException">Thrown when the request is no longer valid, or the argument was
+            already taken (or moved into a detached request).</exception>
         </member>
         <member name="M:RedisResp.RespRequest.Detach">
             <summary>
@@ -3763,13 +3851,13 @@
             </summary>
             <remarks>
             <para>
-            Arguments of 16 KiB and more, which already have their own array, are moved into the owned request without a
-            copy: <see cref="M:RedisResp.RespRequest.TryTakeOwned(System.Int32,System.Byte[]@)"/> fails for them afterwards. Everything else is copied once into a single
+            Arguments that already have their own array (<see cref="P:RedisResp.RespListenerSettings.OwnedBulkThreshold"/> bytes or more) are moved into the owned request without a
+            copy: <see cref="M:RedisResp.RespRequest.TakeArgument(System.Int32)"/> throws for them afterwards. Everything else is copied once into a single
             buffer rented from <see cref="P:System.Buffers.ArrayPool`1.Shared"/>. When <see cref="P:RedisResp.RespRequest.Wire"/> is available, that buffer holds
             the wire bytes and the arguments are slices of them, so the wire costs no second copy.
             </para>
             <para>
-            An argument the host already took with <see cref="M:RedisResp.RespRequest.TryTakeOwned(System.Int32,System.Byte[]@)"/> is copied into its own array instead.
+            An argument the host already took with <see cref="M:RedisResp.RespRequest.TakeArgument(System.Int32)"/> is copied into its own array instead.
             Dispose the owned request to return its buffers to the pool.
             </para>
             </remarks>
@@ -4544,12 +4632,6 @@
             <summary>
             Wire rules shared by the request parser: integer syntax, type prefixes, protocol error texts, and the
             cross-protocol command check, each as Redis 8.12.1 applies them.
-            </summary>
-        </member>
-        <member name="F:RedisResp.RespWire.OwnedBulkThreshold">
-            <summary>
-            Bulk strings at least this long are received into their own array (and, when the receive buffer is empty,
-            straight from the socket); shorter ones stay in the receive buffer until the request is complete.
             </summary>
         </member>
         <member name="F:RedisResp.RespWire.DirectReceiveThreshold">

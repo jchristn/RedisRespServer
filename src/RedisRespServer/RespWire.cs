@@ -12,11 +12,6 @@ namespace RedisResp
 
         #region Public-Members
 
-        /// <summary>
-        /// Bulk strings at least this long are received into their own array (and, when the receive buffer is empty,
-        /// straight from the socket); shorter ones stay in the receive buffer until the request is complete.
-        /// </summary>
-        internal const int OwnedBulkThreshold = 16384;
 
         /// <summary>
         /// The read loop receives a pending bulk string straight into its array when at least this much of it is missing.

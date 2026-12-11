@@ -219,7 +219,7 @@ namespace Test.Shared.Suites
                     {
                         byte[] payload = new byte[size];
                         random.NextBytes(payload);
-                        string expected = Write(RespVersionEnum.RESP2, b => { b.AppendInteger(1); b.AppendBulk(payload); b.AppendInteger(2); });
+                        string expected = Write(RespVersionEnum.RESP2, b => { b.AppendInteger(1); b.AppendBulk(payload.AsSpan()); b.AppendInteger(2); });
                         string actual = Write(RespVersionEnum.RESP2, b =>
                         {
                             b.AppendInteger(1);

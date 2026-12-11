@@ -2,6 +2,7 @@ namespace RedisResp
 {
     using System;
     using System.Buffers;
+    using System.Collections.Generic;
     using System.Buffers.Text;
     using System.IO;
     using System.Runtime.CompilerServices;
@@ -10,8 +11,8 @@ namespace RedisResp
     using System.Threading.Tasks;
 
     /// <summary>
-    /// Builds RESP replies for one connection in a pooled buffer and writes them in one send, with large bulk replies
-    /// written straight from the caller's bytes.
+    /// Builds RESP replies for one connection in a pooled buffer and writes them in order, with large bulk values
+    /// written straight from the caller's memory.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -19,17 +20,18 @@ namespace RedisResp
     /// <see cref="RespListener.RequestsParsed"/>, writing to <see cref="ClientInfo.Stream"/>.
     /// </para>
     /// <para>
-    /// <see cref="WriteBulkAsync"/> appends a bulk reply below <see cref="DirectWriteThreshold"/>. At or above it, it
-    /// appends the length line, flushes the buffer, writes the value to the stream directly (no copy into a reply
-    /// buffer), and appends the CRLF for the next flush. The value must not change until the returned task completes:
-    /// a host whose stored value can be changed in place by another thread (<c>SETRANGE</c>, <c>APPEND</c>) passes a
-    /// copy or holds its lock across the call, and a host that queues output instead of awaiting must copy.
+    /// <see cref="AppendBulk(ReadOnlyMemory{byte})"/> (and the <c>byte[]</c> overload) copies a value shorter than
+    /// <see cref="DirectWriteThreshold"/> into the buffer. A longer value is not copied: the buffer keeps a reference and
+    /// the flush writes it from the caller's memory, in order with the other replies. Such a value must not change
+    /// until the next <see cref="Flush"/>, <see cref="FlushAsync"/>, or <see cref="Clear"/>: store values immutably
+    /// (replace the array instead of changing it in place), or append a copy.
     /// </para>
     /// <para>
     /// The buffer is an <see cref="IBufferWriter{T}"/>, so a serializer can write into it directly, and
     /// <see cref="BeginBulk"/> opens a bulk string whose length is written when the scope is disposed, so a serializer
     /// such as <c>Utf8JsonWriter</c> can write a bulk payload with no intermediate array. The bytes written are exposed
-    /// as <see cref="WrittenSpan"/> and <see cref="WrittenMemory"/>, and can be copied out or flushed synchronously.
+    /// as <see cref="WrittenSequence"/> (and, when no value is held by reference, <see cref="WrittenSpan"/> and
+    /// <see cref="WrittenMemory"/>), and can be copied out or flushed synchronously.
     /// </para>
     /// <para>
     /// The RESP3 writers (<see cref="AppendMapHeader"/>, <see cref="AppendSetHeader"/>, <see cref="AppendPushHeader"/>,
@@ -47,17 +49,54 @@ namespace RedisResp
         #region Public-Members
 
         /// <summary>
-        /// Bulk replies of at least this many bytes are written straight from the caller's bytes by
-        /// <see cref="WriteBulkAsync"/>. Below it, an extra send costs more than the copy.
+        /// Bulk values of at least this many bytes, appended as memory or an array, are held by reference and written
+        /// straight from the caller's memory at flush. Below it, an extra write costs more than the copy.
         /// </summary>
         public const int DirectWriteThreshold = 65536;
 
         /// <summary>
-        /// Gets the number of bytes appended and not yet flushed.
+        /// Gets the number of bytes appended and not yet flushed, values held by reference included.
         /// </summary>
         public int Length
         {
-            get { return _Length; }
+            get { return _Length + _ReferencedBytes; }
+        }
+
+        /// <summary>
+        /// Gets whether the buffer holds a value by reference (see <see cref="DirectWriteThreshold"/>), so the written
+        /// bytes are not contiguous: read them with <see cref="WrittenSequence"/> or <see cref="CopyTo"/>.
+        /// </summary>
+        public bool HasReferences
+        {
+            get { return _References != null && _References.Count > 0; }
+        }
+
+        /// <summary>
+        /// Gets the bytes appended and not yet flushed as a sequence, values held by reference included; while a bulk
+        /// scope from <see cref="BeginBulk"/> is open, the replies completed before it. Valid until the next call that
+        /// appends, flushes, clears, or disposes.
+        /// </summary>
+        public ReadOnlySequence<byte> WrittenSequence
+        {
+            get
+            {
+                if (_Buffer == null) return ReadOnlySequence<byte>.Empty;
+                int end = _State == StateBulk ? _BulkStart : _Length;
+                if (!HasReferences) return new ReadOnlySequence<byte>(_Buffer, 0, end);
+
+                RespReplySequenceSegment first = null;
+                RespReplySequenceSegment last = null;
+                int start = 0;
+                foreach (RespReplyReference reference in _References)
+                {
+                    if (reference.Position > start) AddSegment(ref first, ref last, new ReadOnlyMemory<byte>(_Buffer, start, reference.Position - start));
+                    AddSegment(ref first, ref last, reference.Value);
+                    start = reference.Position;
+                }
+
+                if (end > start) AddSegment(ref first, ref last, new ReadOnlyMemory<byte>(_Buffer, start, end - start));
+                return new ReadOnlySequence<byte>(first, 0, last, last.Memory.Length);
+            }
         }
 
         /// <summary>
@@ -82,11 +121,14 @@ namespace RedisResp
         /// Gets the bytes appended and not yet flushed; while a bulk scope from <see cref="BeginBulk"/> is open, the
         /// replies completed before it. Valid until the next call that appends, flushes, clears, or disposes.
         /// </summary>
+        /// <exception cref="InvalidOperationException">Thrown when a value is held by reference
+        /// (<see cref="HasReferences"/>): use <see cref="WrittenSequence"/>.</exception>
         public ReadOnlyMemory<byte> WrittenMemory
         {
             get
             {
                 if (_Buffer == null) return ReadOnlyMemory<byte>.Empty;
+                if (HasReferences) ThrowReferenced();
                 return new ReadOnlyMemory<byte>(_Buffer, 0, _State == StateBulk ? _BulkStart : _Length);
             }
         }
@@ -94,11 +136,14 @@ namespace RedisResp
         /// <summary>
         /// Gets the bytes appended and not yet flushed, as <see cref="WrittenMemory"/> does.
         /// </summary>
+        /// <exception cref="InvalidOperationException">Thrown when a value is held by reference
+        /// (<see cref="HasReferences"/>): use <see cref="WrittenSequence"/>.</exception>
         public ReadOnlySpan<byte> WrittenSpan
         {
             get
             {
                 if (_Buffer == null) return ReadOnlySpan<byte>.Empty;
+                if (HasReferences) ThrowReferenced();
                 return new ReadOnlySpan<byte>(_Buffer, 0, _State == StateBulk ? _BulkStart : _Length);
             }
         }
@@ -131,6 +176,8 @@ namespace RedisResp
         private int _BulkStart = 0;
         private RespBulkScope _Scope = null;
         private RespVersionEnum _Protocol = RespVersionEnum.RESP2;
+        private List<RespReplyReference> _References = null;
+        private int _ReferencedBytes = 0;
 
         #endregion
 
@@ -217,6 +264,42 @@ namespace RedisResp
         {
             EnsureWritable();
             AppendBulkCore(value);
+        }
+
+        /// <summary>
+        /// Appends a bulk string reply from memory the caller keeps: copied when shorter than
+        /// <see cref="DirectWriteThreshold"/>, otherwise held by reference and written from <paramref name="value"/> at
+        /// flush, in order with the other replies.
+        /// </summary>
+        /// <param name="value">The bytes. A value held by reference must not change until the next flush or clear.</param>
+        public void AppendBulk(ReadOnlyMemory<byte> value)
+        {
+            EnsureWritable();
+            if (value.Length < DirectWriteThreshold)
+            {
+                AppendBulkCore(value.Span);
+                return;
+            }
+
+            AppendNumberLine((byte)'$', value.Length);
+            if (_References == null) _References = new List<RespReplyReference>();
+            _References.Add(new RespReplyReference(_Length, value));
+            _ReferencedBytes = checked(_ReferencedBytes + value.Length);
+            EnsureCapacity(2);
+            _Buffer[_Length++] = (byte)'\r';
+            _Buffer[_Length++] = (byte)'\n';
+        }
+
+        /// <summary>
+        /// Appends a bulk string reply from an array the caller keeps, as <see cref="AppendBulk(ReadOnlyMemory{byte})"/>
+        /// does: copied when shorter than <see cref="DirectWriteThreshold"/>, otherwise held by reference.
+        /// </summary>
+        /// <param name="value">The bytes. An array held by reference must not change until the next flush or clear.</param>
+        /// <exception cref="ArgumentNullException">Thrown when value is null.</exception>
+        public void AppendBulk(byte[] value)
+        {
+            if (value == null) throw new ArgumentNullException(nameof(value));
+            AppendBulk(new ReadOnlyMemory<byte>(value));
         }
 
         /// <summary>
@@ -488,7 +571,12 @@ namespace RedisResp
         /// <returns>True when the bytes were copied; false when destination is too short.</returns>
         public bool TryCopyTo(Span<byte> destination)
         {
-            return WrittenSpan.TryCopyTo(destination);
+            if (!HasReferences) return WrittenSpan.TryCopyTo(destination);
+
+            ReadOnlySequence<byte> written = WrittenSequence;
+            if (written.Length > destination.Length) return false;
+            written.CopyTo(destination);
+            return true;
         }
 
         /// <summary>
@@ -497,6 +585,7 @@ namespace RedisResp
         public void Clear()
         {
             _Length = 0;
+            ClearReferences();
             if (_State == StateBulk)
             {
                 _State = StateOpen;
@@ -518,7 +607,24 @@ namespace RedisResp
             EnsureWritable();
             if (_Length == 0) return;
 
-            stream.Write(_Buffer, 0, _Length);
+            if (HasReferences)
+            {
+                int start = 0;
+                foreach (RespReplyReference reference in _References)
+                {
+                    if (reference.Position > start) stream.Write(_Buffer, start, reference.Position - start);
+                    stream.Write(reference.Value.Span);
+                    start = reference.Position;
+                }
+
+                if (_Length > start) stream.Write(_Buffer, start, _Length - start);
+                ClearReferences();
+            }
+            else
+            {
+                stream.Write(_Buffer, 0, _Length);
+            }
+
             _Length = 0;
             ShrinkIfLarge();
         }
@@ -538,38 +644,26 @@ namespace RedisResp
             EnsureWritable();
             if (_Length == 0) return;
 
-            await stream.WriteAsync(new ReadOnlyMemory<byte>(_Buffer, 0, _Length), token).ConfigureAwait(false);
-            _Length = 0;
-            ShrinkIfLarge();
-        }
-
-        /// <summary>
-        /// Adds a bulk string reply: appended below <see cref="DirectWriteThreshold"/>; at or above it, the buffer and
-        /// the length line are flushed and the value is written to the stream straight from <paramref name="value"/>.
-        /// </summary>
-        /// <param name="stream">The stream, normally <see cref="ClientInfo.Stream"/>.</param>
-        /// <param name="value">The bytes. They must not change until the returned task completes.</param>
-        /// <param name="token">Cancellation token.</param>
-        /// <returns>A task that completes when the value is appended or written. Its CRLF goes out with the next flush.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when stream is null.</exception>
-        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-        public async ValueTask WriteBulkAsync(Stream stream, ReadOnlyMemory<byte> value, CancellationToken token = default)
-        {
-            if (stream == null) throw new ArgumentNullException(nameof(stream));
-            EnsureWritable();
-
-            if (value.Length < DirectWriteThreshold)
+            if (HasReferences)
             {
-                AppendBulk(value.Span);
-                return;
+                int start = 0;
+                foreach (RespReplyReference reference in _References)
+                {
+                    if (reference.Position > start) await stream.WriteAsync(new ReadOnlyMemory<byte>(_Buffer, start, reference.Position - start), token).ConfigureAwait(false);
+                    await stream.WriteAsync(reference.Value, token).ConfigureAwait(false);
+                    start = reference.Position;
+                }
+
+                if (_Length > start) await stream.WriteAsync(new ReadOnlyMemory<byte>(_Buffer, start, _Length - start), token).ConfigureAwait(false);
+                ClearReferences();
+            }
+            else
+            {
+                await stream.WriteAsync(new ReadOnlyMemory<byte>(_Buffer, 0, _Length), token).ConfigureAwait(false);
             }
 
-            AppendNumberLine((byte)'$', value.Length);
-            await stream.WriteAsync(new ReadOnlyMemory<byte>(_Buffer, 0, _Length), token).ConfigureAwait(false);
             _Length = 0;
-            await stream.WriteAsync(value, token).ConfigureAwait(false);
             ShrinkIfLarge();
-            AppendRaw(_CrLf);
         }
 
         /// <summary>
@@ -583,6 +677,7 @@ namespace RedisResp
             byte[] buffer = _Buffer;
             _Buffer = null;
             _Length = 0;
+            ClearReferences();
             if (buffer != null) ArrayPool<byte>.Shared.Return(buffer);
         }
 
@@ -745,6 +840,29 @@ namespace RedisResp
                 ArrayPool<byte>.Shared.Return(_Buffer);
                 _Buffer = ArrayPool<byte>.Shared.Rent(_InitialCapacity);
             }
+        }
+
+        private void ClearReferences()
+        {
+            if (_References != null) _References.Clear();
+            _ReferencedBytes = 0;
+        }
+
+        private static void AddSegment(ref RespReplySequenceSegment first, ref RespReplySequenceSegment last, ReadOnlyMemory<byte> memory)
+        {
+            if (first == null)
+            {
+                first = new RespReplySequenceSegment(memory, 0);
+                last = first;
+                return;
+            }
+
+            last = last.Append(memory);
+        }
+
+        private static void ThrowReferenced()
+        {
+            throw new InvalidOperationException("The buffer holds a value by reference, so its bytes are not contiguous: use WrittenSequence or CopyTo.");
         }
 
         private void EnsureWritable()

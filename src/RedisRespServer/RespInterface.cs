@@ -159,32 +159,32 @@ namespace RedisResp
         /// <summary>
         /// Gets or sets the functional handler for simple string messages.
         /// </summary>
-        /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
-        public Func<RespDataReceivedEventArgs, string> SimpleStringHandler { get; set; }
+        /// <value>An action that takes RespDataReceivedEventArgs, or null if no handler is set. Write replies to <see cref="ClientInfo.Stream"/>.</value>
+        public Action<RespDataReceivedEventArgs> SimpleStringHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the functional handler for error messages.
         /// </summary>
-        /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
-        public Func<RespDataReceivedEventArgs, string> ErrorHandler { get; set; }
+        /// <value>An action that takes RespDataReceivedEventArgs, or null if no handler is set. Write replies to <see cref="ClientInfo.Stream"/>.</value>
+        public Action<RespDataReceivedEventArgs> ErrorHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the functional handler for integer messages.
         /// </summary>
-        /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
-        public Func<RespDataReceivedEventArgs, string> IntegerHandler { get; set; }
+        /// <value>An action that takes RespDataReceivedEventArgs, or null if no handler is set. Write replies to <see cref="ClientInfo.Stream"/>.</value>
+        public Action<RespDataReceivedEventArgs> IntegerHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the functional handler for bulk string messages.
         /// </summary>
-        /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
-        public Func<RespDataReceivedEventArgs, string> BulkStringHandler { get; set; }
+        /// <value>An action that takes RespDataReceivedEventArgs, or null if no handler is set. Write replies to <see cref="ClientInfo.Stream"/>.</value>
+        public Action<RespDataReceivedEventArgs> BulkStringHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the functional handler for array messages.
         /// </summary>
-        /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
-        public Func<RespDataReceivedEventArgs, string> ArrayHandler
+        /// <value>An action that takes RespDataReceivedEventArgs, or null if no handler is set. Write replies to <see cref="ClientInfo.Stream"/>.</value>
+        public Action<RespDataReceivedEventArgs> ArrayHandler
         {
             get
             {
@@ -203,14 +203,14 @@ namespace RedisResp
         /// <summary>
         /// Gets or sets the functional handler for null messages.
         /// </summary>
-        /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
-        public Func<RespDataReceivedEventArgs, string> NullHandler { get; set; }
+        /// <value>An action that takes RespDataReceivedEventArgs, or null if no handler is set. Write replies to <see cref="ClientInfo.Stream"/>.</value>
+        public Action<RespDataReceivedEventArgs> NullHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the functional handler for all data messages.
         /// </summary>
-        /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
-        public Func<RespDataReceivedEventArgs, string> DataHandler
+        /// <value>An action that takes RespDataReceivedEventArgs, or null if no handler is set. Write replies to <see cref="ClientInfo.Stream"/>.</value>
+        public Action<RespDataReceivedEventArgs> DataHandler
         {
             get
             {
@@ -336,7 +336,7 @@ namespace RedisResp
         /// Gets or sets the function handler for double values (RESP3).
         /// </summary>
         /// <value>A Func that processes double values and returns a response string, or null if no handler is set.</value>
-        public Func<RespDataReceivedEventArgs, string> DoubleHandler { get; set; }
+        public Action<RespDataReceivedEventArgs> DoubleHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the action handler for double values (RESP3).
@@ -354,7 +354,7 @@ namespace RedisResp
         /// Gets or sets the function handler for boolean values (RESP3).
         /// </summary>
         /// <value>A Func that processes boolean values and returns a response string, or null if no handler is set.</value>
-        public Func<RespDataReceivedEventArgs, string> BooleanHandler { get; set; }
+        public Action<RespDataReceivedEventArgs> BooleanHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the action handler for boolean values (RESP3).
@@ -372,7 +372,7 @@ namespace RedisResp
         /// Gets or sets the function handler for big number values (RESP3).
         /// </summary>
         /// <value>A Func that processes big number values and returns a response string, or null if no handler is set.</value>
-        public Func<RespDataReceivedEventArgs, string> BigNumberHandler { get; set; }
+        public Action<RespDataReceivedEventArgs> BigNumberHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the action handler for big number values (RESP3).
@@ -390,7 +390,7 @@ namespace RedisResp
         /// Gets or sets the function handler for blob error values (RESP3).
         /// </summary>
         /// <value>A Func that processes blob error values and returns a response string, or null if no handler is set.</value>
-        public Func<RespDataReceivedEventArgs, string> BlobErrorHandler { get; set; }
+        public Action<RespDataReceivedEventArgs> BlobErrorHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the action handler for blob error values (RESP3).
@@ -408,7 +408,7 @@ namespace RedisResp
         /// Gets or sets the function handler for verbatim string values (RESP3).
         /// </summary>
         /// <value>A Func that processes verbatim string values and returns a response string, or null if no handler is set.</value>
-        public Func<RespDataReceivedEventArgs, string> VerbatimStringHandler { get; set; }
+        public Action<RespDataReceivedEventArgs> VerbatimStringHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the action handler for verbatim string values (RESP3).
@@ -426,7 +426,7 @@ namespace RedisResp
         /// Gets or sets the function handler for map values (RESP3).
         /// </summary>
         /// <value>A Func that processes map values and returns a response string, or null if no handler is set.</value>
-        public Func<RespDataReceivedEventArgs, string> MapHandler { get; set; }
+        public Action<RespDataReceivedEventArgs> MapHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the action handler for map values (RESP3).
@@ -444,7 +444,7 @@ namespace RedisResp
         /// Gets or sets the function handler for set values (RESP3).
         /// </summary>
         /// <value>A Func that processes set values and returns a response string, or null if no handler is set.</value>
-        public Func<RespDataReceivedEventArgs, string> SetHandler { get; set; }
+        public Action<RespDataReceivedEventArgs> SetHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the action handler for set values (RESP3).
@@ -462,7 +462,7 @@ namespace RedisResp
         /// Gets or sets the function handler for attribute values (RESP3).
         /// </summary>
         /// <value>A Func that processes attribute values and returns a response string, or null if no handler is set.</value>
-        public Func<RespDataReceivedEventArgs, string> AttributeHandler { get; set; }
+        public Action<RespDataReceivedEventArgs> AttributeHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the action handler for attribute values (RESP3).
@@ -480,7 +480,7 @@ namespace RedisResp
         /// Gets or sets the function handler for push values (RESP3).
         /// </summary>
         /// <value>A Func that processes push values and returns a response string, or null if no handler is set.</value>
-        public Func<RespDataReceivedEventArgs, string> PushHandler { get; set; }
+        public Action<RespDataReceivedEventArgs> PushHandler { get; set; }
 
         /// <summary>
         /// Gets or sets the action handler for push values (RESP3).
@@ -565,8 +565,8 @@ namespace RedisResp
         private readonly object _SubscriptionLock = new object();
         private EventHandler<RespDataReceivedEventArgs> _ArrayReceived;
         private EventHandler<RespDataReceivedEventArgs> _DataReceived;
-        private Func<RespDataReceivedEventArgs, string> _ArrayHandler;
-        private Func<RespDataReceivedEventArgs, string> _DataHandler;
+        private Action<RespDataReceivedEventArgs> _ArrayHandler;
+        private Action<RespDataReceivedEventArgs> _DataHandler;
         private EventHandler<RespDataReceivedEventArgs> _ArrayEventHandler;
         private EventHandler<RespDataReceivedEventArgs> _DataEventHandler;
         private bool _ArraySubscribed = false;

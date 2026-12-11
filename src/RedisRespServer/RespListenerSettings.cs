@@ -65,6 +65,22 @@ namespace RedisResp
         }
 
         /// <summary>
+        /// Gets or sets the size, in bytes, from which a request's bulk string is received into its own array rather than
+        /// read from the shared receive buffer. Such an argument is handed over without a copy by
+        /// <see cref="RespRequest.TakeArgument"/>; a smaller one is copied once. Default 16384; at least 1024.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is below 1024.</exception>
+        public int OwnedBulkThreshold
+        {
+            get { return _OwnedBulkThreshold; }
+            set
+            {
+                if (value < 1024) throw new ArgumentOutOfRangeException(nameof(OwnedBulkThreshold), "OwnedBulkThreshold must be at least 1024.");
+                _OwnedBulkThreshold = value;
+            }
+        }
+
+        /// <summary>
         /// Gets or sets a function that returns true when a connection must still authenticate. For such a
         /// connection Redis's unauthenticated limits apply: an array of more than 10 elements or a bulk string longer
         /// than 16384 bytes is a protocol error. Default null (never).
@@ -98,12 +114,13 @@ namespace RedisResp
         }
 
         /// <summary>
-        /// Gets or sets whether requests carry their arguments as strings in <see cref="RespDataReceivedEventArgs.Value"/>.
-        /// Default true. When false, requests have <c>Value = null</c> and only
-        /// <see cref="RespDataReceivedEventArgs.Arguments"/>, which saves one string per argument. Values that are not
-        /// requests are always decoded.
+        /// Gets or sets whether requests also carry their arguments as Latin-1 strings (one character per byte) in
+        /// <see cref="RespDataReceivedEventArgs.Value"/>. Default false: requests have <c>Value = null</c>, and their
+        /// arguments are read as bytes from <see cref="RespDataReceivedEventArgs.Arguments"/> or, without copies, from
+        /// <see cref="RespListener.RequestReceived"/>. Turning it on costs one string, at two bytes per byte, per
+        /// argument. Values that are not requests are always decoded.
         /// </summary>
-        public bool DecodeValues { get; set; } = true;
+        public bool DecodeValues { get; set; } = false;
 
         /// <summary>
         /// Gets or sets whether <see cref="RespDataReceivedEventArgs.MessageBytes"/> holds a copy of each message's wire
@@ -167,6 +184,7 @@ namespace RedisResp
 
         private long _MaxBulkLength = 536870912;
         private int _MaxMultibulkLength = Int32.MaxValue;
+        private int _OwnedBulkThreshold = 16384;
         private TimeSpan _ProtocolErrorCloseTimeout = TimeSpan.FromSeconds(30);
         private IPAddress _ListenAddress = IPAddress.Any;
         private int _ListenBacklog = 512;
