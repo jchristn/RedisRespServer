@@ -155,6 +155,22 @@ namespace Redish.Server.Commands
             return indexes;
         }
 
+        /// <summary>
+        /// Adds the key arguments of a request to a list, without building an index list.
+        /// </summary>
+        /// <param name="args">The request: the command name followed by its arguments.</param>
+        /// <param name="keys">The list to add the keys to.</param>
+        public void AddKeys(string[] args, List<string> keys)
+        {
+            int argumentCount = args.Length;
+            if (FirstKey <= 0 || FirstKey >= argumentCount) return;
+
+            int last = LastKey < 0 ? argumentCount + LastKey : LastKey;
+            if (last >= argumentCount) last = argumentCount - 1;
+            int step = KeyStep < 1 ? 1 : KeyStep;
+            for (int i = FirstKey; i <= last; i += step) keys.Add(args[i]);
+        }
+
         #endregion
 
 

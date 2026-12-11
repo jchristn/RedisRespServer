@@ -20,7 +20,6 @@ namespace Redish.Server.Handlers
     {
         private readonly StorageBase _Storage;
         private readonly LoggingModule _Logging;
-        private readonly string _Header = "[SetHandler]";
 
         /// <summary>
         /// Initializes a new instance of the <see cref="SetHandler"/> class.
@@ -66,7 +65,6 @@ namespace Redish.Server.Handlers
             }
 
             int added = setValue.SAdd(values);
-            _Logging.Debug(_Header + $"Executed: SADD {key} -> {added}");
             return $":{added}\r\n";
         }
 
@@ -92,7 +90,6 @@ namespace Redish.Server.Handlers
                 if (value is SetValue setValue)
                 {
                     int removed = setValue.SRem(values);
-                    _Logging.Debug(_Header + $"Executed: SREM {key} -> {removed}");
                     return $":{removed}\r\n";
                 }
                 else
@@ -102,7 +99,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: SREM {key} -> 0");
                 return ":0\r\n";
             }
         }
@@ -134,7 +130,6 @@ namespace Redish.Server.Handlers
                     {
                         response.Append($"${member.Length}\r\n{member}\r\n");
                     }
-                    _Logging.Debug(_Header + $"Executed: SMEMBERS {key} -> {members.Length} members");
                     return response.ToString();
                 }
                 else
@@ -144,7 +139,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: SMEMBERS {key} -> empty set");
                 return "*0\r\n";
             }
         }
@@ -171,7 +165,6 @@ namespace Redish.Server.Handlers
                 if (value is SetValue setValue)
                 {
                     bool exists = setValue.SIsMember(member);
-                    _Logging.Debug(_Header + $"Executed: SISMEMBER {key} {member} -> {(exists ? 1 : 0)}");
                     return $":{(exists ? 1 : 0)}\r\n";
                 }
                 else
@@ -181,7 +174,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: SISMEMBER {key} {member} -> 0");
                 return ":0\r\n";
             }
         }
@@ -207,7 +199,6 @@ namespace Redish.Server.Handlers
                 if (value is SetValue setValue)
                 {
                     int count = setValue.SCard();
-                    _Logging.Debug(_Header + $"Executed: SCARD {key} -> {count}");
                     return $":{count}\r\n";
                 }
                 else
@@ -217,7 +208,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: SCARD {key} -> 0");
                 return ":0\r\n";
             }
         }
@@ -245,10 +235,8 @@ namespace Redish.Server.Handlers
                     string? popped = setValue.SPop();
                     if (popped == null)
                     {
-                        _Logging.Debug(_Header + $"Executed: SPOP {key} -> (nil)");
                         return "$-1\r\n";
                     }
-                    _Logging.Debug(_Header + $"Executed: SPOP {key} -> {popped}");
                     return $"${popped.Length}\r\n{popped}\r\n";
                 }
                 else
@@ -258,7 +246,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: SPOP {key} -> (nil)");
                 return "$-1\r\n";
             }
         }
@@ -292,10 +279,8 @@ namespace Redish.Server.Handlers
                         // Single member
                         if (members.Length == 0)
                         {
-                            _Logging.Debug(_Header + $"Executed: SRANDMEMBER {key} -> (nil)");
                             return "$-1\r\n";
                         }
-                        _Logging.Debug(_Header + $"Executed: SRANDMEMBER {key} -> {members[0]}");
                         return $"${members[0].Length}\r\n{members[0]}\r\n";
                     }
                     else
@@ -307,7 +292,6 @@ namespace Redish.Server.Handlers
                         {
                             response.Append($"${member.Length}\r\n{member}\r\n");
                         }
-                        _Logging.Debug(_Header + $"Executed: SRANDMEMBER {key} {count} -> {members.Length} members");
                         return response.ToString();
                     }
                 }
@@ -320,12 +304,10 @@ namespace Redish.Server.Handlers
             {
                 if (commandArgs.Length == 2)
                 {
-                    _Logging.Debug(_Header + $"Executed: SRANDMEMBER {key} -> (nil)");
                     return "$-1\r\n";
                 }
                 else
                 {
-                    _Logging.Debug(_Header + $"Executed: SRANDMEMBER {key} {count} -> empty list");
                     return "*0\r\n";
                 }
             }

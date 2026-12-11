@@ -96,6 +96,9 @@ namespace Redish.Server
             }
             
             _Logging = new LoggingModule(syslogServers);
+            _Logging.Settings.MinimumSeverity = (Severity)_Settings.Logging.MinimumSeverity;
+            _Logging.Settings.EnableConsole = _Settings.Logging.ConsoleLogging;
+            _Logging.Settings.EnableColors = _Settings.Logging.EnableColors;
 
             // Single telemetry host for the process; subscribes to the Redish.Server and RedisRespServer sources.
             _Telemetry = RedishTelemetryHost.Start(_Settings.Telemetry, _Logging);

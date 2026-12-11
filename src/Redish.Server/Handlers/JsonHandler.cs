@@ -18,7 +18,6 @@ namespace Redish.Server.Handlers
     {
         private readonly StorageBase _Storage;
         private readonly LoggingModule _Logging;
-        private readonly string _Header = "[JsonHandler]";
 
         /// <summary>
         /// Initializes a new instance of the <see cref="JsonHandler"/> class.
@@ -68,12 +67,10 @@ namespace Redish.Server.Handlers
             bool success = jsonValueObj.JsonSet(path, jsonValue, condition);
             if (success)
             {
-                _Logging.Debug(_Header + $"Executed: JSON.SET {key} {path} -> OK");
                 return "+OK\r\n";
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: JSON.SET {key} {path} -> (nil)");
                 return "$-1\r\n";
             }
         }
@@ -102,12 +99,10 @@ namespace Redish.Server.Handlers
                     string? result = jsonValue.JsonGet(path);
                     if (result != null)
                     {
-                        _Logging.Debug(_Header + $"Executed: JSON.GET {key} {path} -> {result.Length} bytes");
                         return $"${result.Length}\r\n{result}\r\n";
                     }
                     else
                     {
-                        _Logging.Debug(_Header + $"Executed: JSON.GET {key} {path} -> (nil)");
                         return "$-1\r\n";
                     }
                 }
@@ -118,7 +113,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: JSON.GET {key} {path} -> (nil)");
                 return "$-1\r\n";
             }
         }
@@ -145,7 +139,6 @@ namespace Redish.Server.Handlers
                 if (value is JsonValue jsonValue)
                 {
                     int deleted = jsonValue.JsonDel(path);
-                    _Logging.Debug(_Header + $"Executed: JSON.DEL {key} {path} -> {deleted}");
                     return $":{deleted}\r\n";
                 }
                 else
@@ -155,7 +148,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: JSON.DEL {key} {path} -> 0");
                 return ":0\r\n";
             }
         }

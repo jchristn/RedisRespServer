@@ -22,7 +22,6 @@ namespace Redish.Server.Handlers
 
         private readonly LoggingModule _Logging;
         private readonly StorageBase _Storage;
-        private readonly string _Header = "[RedishServer] "; // matches the server so log output is unchanged
 
         #endregion
 
@@ -75,11 +74,9 @@ namespace Redish.Server.Handlers
                     _ => "string"
                 };
                 
-                _Logging.Debug(_Header + $"executed: TYPE {key} -> {typeName}");
                 return $"+{typeName}\r\n";
             }
 
-            _Logging.Debug(_Header + $"executed: TYPE {key} -> none");
             return "+none\r\n";
         }
 
@@ -102,16 +99,13 @@ namespace Redish.Server.Handlers
             {
                 if (redisValue.IsExpired)
                 {
-                    _Logging.Debug(_Header + $"executed: TTL {key} -> -2 (key does not exist)");
                     return ":-2\r\n";
                 }
                 
                 int ttl = redisValue.GetTtl();
-                _Logging.Debug(_Header + $"executed: TTL {key} -> {ttl} seconds");
                 return $":{ttl}\r\n";
             }
             
-            _Logging.Debug(_Header + $"executed: TTL {key} -> -2 (key does not exist)");
             return ":-2\r\n";
         }
 
@@ -141,11 +135,9 @@ namespace Redish.Server.Handlers
             if (_Storage.TryGetValue(key, out RedisValue redisValue) && !redisValue.IsExpired)
             {
                 redisValue.SetExpiration(seconds);
-                _Logging.Debug(_Header + $"executed: EXPIRE {key} {seconds} -> 1 (expiration set)");
                 return ":1\r\n";
             }
 
-            _Logging.Debug(_Header + $"executed: EXPIRE {key} {seconds} -> 0 (key does not exist)");
             return ":0\r\n";
         }
 
@@ -168,17 +160,14 @@ namespace Redish.Server.Handlers
                 if (redisValue.ExpiresAt.HasValue)
                 {
                     redisValue.RemoveExpiration();
-                    _Logging.Debug(_Header + $"executed: PERSIST {key} -> 1 (expiration removed)");
                     return ":1\r\n";
                 }
                 else
                 {
-                    _Logging.Debug(_Header + $"executed: PERSIST {key} -> 0 (no expiration to remove)");
                     return ":0\r\n";
                 }
             }
 
-            _Logging.Debug(_Header + $"executed: PERSIST {key} -> 0 (key does not exist)");
             return ":0\r\n";
         }
 

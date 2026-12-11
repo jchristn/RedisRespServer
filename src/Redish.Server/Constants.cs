@@ -11,7 +11,7 @@
         /// <summary>
         /// Software version.
         /// </summary>
-        public static string Version = "v0.2.1";
+        public static string Version = "v0.5.0";
 
         /// <summary>
         /// ANSI art logo.

@@ -13,6 +13,7 @@ namespace Redish.Server.Storage
         #region Private-Members
 
         private List<object>? _Taken;
+        private object? _Single;
 
         #endregion
 
@@ -28,6 +29,15 @@ namespace Redish.Server.Storage
             _Taken = taken;
         }
 
+        /// <summary>
+        /// Creates a scope over one lock the caller has entered.
+        /// </summary>
+        /// <param name="single">The lock.</param>
+        internal KeyLockScope(object single)
+        {
+            _Single = single;
+        }
+
         #endregion
 
 
@@ -38,6 +48,10 @@ namespace Redish.Server.Storage
         /// </summary>
         public void Dispose()
         {
+            object? single = _Single;
+            _Single = null;
+            if (single != null) Monitor.Exit(single);
+
             List<object>? taken = _Taken;
             _Taken = null;
             if (taken == null) return;

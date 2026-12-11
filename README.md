@@ -547,6 +547,32 @@ listener.ClientDisconnected += (sender, e) =>
 `WriteBulkAsync(stream, value)` writes a bulk reply of 64 KiB or more straight from your array, with no copy
 into the buffer. The array must not change until the returned task completes.
 
+### Reply writer: RESP3 types and serializers
+
+`RespReplyBuffer` is an `IBufferWriter<byte>`. `BeginBulk()` opens a bulk whose length is written when the scope
+is disposed, so a serializer writes straight into the reply. The RESP3 writers follow `Protocol`: in RESP2 they write
+what Redis writes (a map as a flat array, a boolean as `:1`/`:0`, a double or big number as a bulk string, null as
+`$-1`, no attributes). Doubles are formatted exactly as Redis formats them. After warm-up, replies allocate nothing.
+
+```csharp
+RespReplyBuffer reply = new RespReplyBuffer();
+reply.Protocol = RespVersionEnum.RESP3;          // after HELLO 3; RESP2 is the default
+reply.AppendMapHeader(2);                         // %2 in RESP3, *4 in RESP2
+reply.AppendBulk("score"u8);
+reply.AppendDouble(1.5);                          // ,1.5 in RESP3, $3 1.5 in RESP2
+reply.AppendBulk("doc"u8);
+using (RespBulkScope bulk = reply.BeginBulk())    // $<len> written on dispose
+using (Utf8JsonWriter json = new Utf8JsonWriter(bulk))
+{
+    JsonSerializer.Serialize(json, document);
+}
+reply.Flush(client.Stream);                       // or FlushAsync; WrittenSpan / CopyTo to inspect or forward
+```
+
+Also: `AppendSetHeader`, `AppendPushHeader`, `AppendAttributeHeader`, `AppendBoolean`, `AppendNull`,
+`AppendNullArray`, `AppendBigNumber`, `AppendVerbatim`, and `ReadOnlySpan<byte>` overloads of `AppendSimpleString`
+and `AppendError` (CR and LF rejected).
+
 ### Requests without copies
 
 `RequestReceived` is raised for every request before `ArrayReceived`, with a `RespRequest` that reads the
@@ -569,8 +595,74 @@ listener.RequestReceived += (sender, e) =>
 A `RespRequest` is valid until `RequestsParsed` for its batch; reading it later throws
 `InvalidOperationException`. `TryTakeOwned` hands over an argument that was received into its own array (bulk
 strings of 16 KiB or more) without copying. With only `RequestReceived` subscribed (no `ArrayReceived` or
-`DataReceived`), the library allocates nothing per request. `RespRequestReader` is the same parser for hosts
-that read their own sockets.
+`DataReceived`), the library allocates nothing per request. `RespInterface` subscribes to the listener's
+`ArrayReceived` and `DataReceived` only while one of its own array or data events or handlers is set, so a
+`RespInterface` host that reads `RequestReceived` alone gets the same.
+
+### Keeping a request after its batch
+
+`Detach()` turns the view into an `OwnedRespRequest` with the same read API, for a command queue, a worker pool,
+`MULTI`, or replication. Small arguments and the wire bytes are copied once into one pooled buffer; arguments of
+16 KiB or more are moved in without a copy. Dispose it to return the buffer.
+
+```csharp
+listener.RequestReceived += (s, e) =>
+{
+    if (!e.Request.TryDetach(64 * 1024 * 1024, out OwnedRespRequest owned)) return;   // refuse oversized requests
+    queue.Add(owned);
+};
+
+foreach (OwnedRespRequest request in queue.GetConsumingEnumerable())
+{
+    using (request)
+    {
+        ReadOnlySpan<byte> command = request[0];
+        // ... execute; request.TryTakeOwned(2, out byte[] big) keeps a large value without a copy
+    }
+}
+```
+
+### Proxies: parsing caller-owned bytes
+
+`RespRequestReader.TryParse` parses a `ReadOnlySpan<byte>` or `ReadOnlySequence<byte>` the host owns, with the
+listener's framing, limits, and errors, and allocates nothing. On `Complete`, `buffer[..consumed]` is the client's
+exact bytes, ready to forward, and each `Range` locates an argument in them. On `Incomplete` nothing is consumed and
+`BytesNeeded` hints how much more a bulk needs; `NeedMoreRanges` reports how many ranges the request needs.
+`TryRead`, which returns copied arguments, is unchanged.
+
+```csharp
+RespRequestReader reader = new RespRequestReader(new RespListenerSettings());
+Range[] ranges = new Range[16];
+RespParseStatusEnum status = reader.TryParse(buffer, out int consumed, out RespProtocolErrorEnum error, ranges, out int count);
+if (status == RespParseStatusEnum.NeedMoreRanges) ranges = new Range[count];          // and parse again
+else if (status == RespParseStatusEnum.Complete)
+{
+    ReadOnlySpan<byte> command = buffer[ranges[0]];
+    await backend.WriteAsync(memory[..consumed]);                                     // the client's own framing
+}
+```
+
+Quoted inline arguments (`SET k "a b"`) have no raw bytes of their own: their range covers the token as written,
+and `TryGetUnescaped(i, out value)` returns the unescaped value.
+
+### Reading replies (proxies and client tools)
+
+`RespReplyReader` reads RESP2 and RESP3 replies, streamed forms included, incrementally from a span or a
+`ReadOnlySequence<byte>`. `consumed` covers one whole reply, so it can be forwarded unchanged. It offers a
+zero-allocation token walk (`Tokens`) or a tree (`RespReplyValue`), limits on depth, elements, bulk size, and line
+length (each with its own `Error`), and flags push replies. It never throws on malformed input.
+
+```csharp
+RespReplyReader reader = new RespReplyReader { MaxBulkLength = 64 * 1024 * 1024 };
+while (reader.TryRead(received, out int consumed) == RespReplyStatusEnum.Complete)
+{
+    ReadOnlySpan<byte> frame = received.Slice(0, consumed);
+    if (reader.IsPush) RoutePush(frame); else Forward(frame);
+    received = received.Slice(consumed);
+}
+
+if (reader.TryRead(buffer, out RespReplyValue value, out int used) == RespReplyStatusEnum.Complete)
+    Console.WriteLine(value.Type + " " + value);   // Incomplete: call again with the same bytes plus more
 
 ## TLS
 
@@ -592,7 +684,14 @@ await listener.StartAsync();                         // throws if the certificat
 
 ## Managing Connections
 
-- `RetrieveClients()` and `RetrieveClients(predicate)` return a snapshot of the connections.
+- The client registry is lock-free. `RetrieveClientByGuid` and `TryRetrieveClient(guid, out client)` take no
+  lock, `ConnectedClientsCount` is a counter, and `RetrieveClients()` and `RetrieveClients(predicate)` return a
+  weakly consistent snapshot.
+- `ClientConnected` carries the connection: `Client` (the same `ClientInfo` the registry holds, so state can go
+  into `Metadata` at connect), `LocalEndPoint` (the socket's own address, so a host with several listeners can
+  tell them apart), `IsTls`, `TlsProtocol`, and `ClientCertificate`. `ClientDisconnected` has `LocalEndPoint` too.
+  With PROXY protocol, `LocalEndPoint` is still the socket's; the original destination is the header's
+  `DestinationEndPoint` (and `ClientInfo.LocalEndPoint`).
 - `ClientInfo.Metadata` is a per-connection dictionary for the host (a tenant, a user name).
 - `DisconnectClients(predicate, reason)` closes every matching connection and returns the count, for example
   `listener.DisconnectClients(c => Equals(c.Metadata["tenant"], "a"), "revoked")`.

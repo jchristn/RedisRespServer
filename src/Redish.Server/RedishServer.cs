@@ -146,7 +146,7 @@
             // Requests (multibulk or inline) are executed in order on the connection's read loop. Each reply is
             // appended to the connection's reply buffer, and the buffer is written once per batch of requests read
             // together (RequestsParsed), so pipelined replies keep their order and share one write.
-            _Resp.ArrayReceived += OnArrayReceived;
+            _Resp.RequestReceived += OnRequestReceived;
             _Resp.RequestsParsed += OnRequestsParsed;
             _Resp.ProtocolError += OnProtocolError;
             _Resp.ClientConnected += OnClientConnected;
@@ -317,19 +317,21 @@
             _Storage?.Dispose();
         }
 
-        private void OnArrayReceived(object? sender, RespDataReceivedEventArgs e)
+        private void OnRequestReceived(object? sender, RespRequestEventArgs e)
         {
             try
             {
-                IReadOnlyList<byte[]>? arguments = e.Arguments;
-                if (arguments == null || arguments.Count == 0) return;
+                // The request is a view over the receive buffer: each argument is decoded from it once, with no copy.
+                RespRequest request = e.Request;
+                int count = request.Count;
+                if (count == 0) return;
                 if (!_ReplyBuffers.TryGetValue(e.ClientGUID, out RespReplyBuffer? buffer)) return;
 
                 // Latin-1 maps each byte to one char, so values round-trip byte for byte (replies are encoded the same way).
-                string[] commandArgs = new string[arguments.Count];
-                for (int i = 0; i < arguments.Count; i++) commandArgs[i] = Encoding.Latin1.GetString(arguments[i]);
+                string[] commandArgs = new string[count];
+                for (int i = 0; i < count; i++) commandArgs[i] = Encoding.Latin1.GetString(request[i]);
 
-                if (_EnableDebugLogging) LogDebug($"received {(e.IsInline ? "inline" : "multibulk")} command: {string.Join(" ", commandArgs)}");
+                if (_EnableDebugLogging) LogDebug($"received {(request.IsInline ? "inline" : "multibulk")} command: {string.Join(" ", commandArgs)}");
                 HandleRedisCommand(commandArgs, e.ClientGUID, buffer);
             }
             catch (Exception ex)
@@ -384,22 +386,19 @@
         {
             Log($"client connected: {e.GUID} from {e.RemoteEndPoint}");
             
-            // Retrieve and store client connection for response sending
-            RedisResp.ClientInfo? clientInfo = _Resp.Listener.RetrieveClientByGuid(e.GUID);
-            if (clientInfo != null)
+            // The connect event carries the connection itself and its local endpoint, so no lookup is needed.
+            if (e.Client == null) return;
+            _ReplyBuffers.TryAdd(e.GUID, new RespReplyBuffer());
+            int clientId = (int)System.Threading.Interlocked.Increment(ref _NextClientId);
+            _ClientInfos[e.GUID] = new ClientInfo
             {
-                _ReplyBuffers.TryAdd(e.GUID, new RespReplyBuffer());
-
-
-                // Create client info entry
-                int clientId = (int)System.Threading.Interlocked.Increment(ref _NextClientId);
-                _ClientInfos[e.GUID] = new ClientInfo
-                {
-                    ClientId = clientId,
-                    ConnectedAt = DateTime.UtcNow,
-                    User = _Users.InitialUser
-                };
-            }
+                ClientId = clientId,
+                ConnectedAt = DateTime.UtcNow,
+                User = _Users.InitialUser,
+                Address = e.RemoteEndPoint?.ToString() ?? "unknown:0",
+                LocalAddress = (e.Client.LocalEndPoint ?? e.LocalEndPoint)?.ToString() ?? "unknown:0",
+                Connection = e.Client
+            };
         }
 
         private void OnClientDisconnected(object? sender, ClientDisconnectedEventArgs e)
@@ -436,6 +435,7 @@
             string command = commandArgs[0].ToUpperInvariant();
             string response;
             byte[]? binaryResponse = null;
+            int directBytes = -1;
 
             // Track client activity
             if (_ClientInfos.TryGetValue(clientGuid, out ClientInfo activityInfo))
@@ -482,7 +482,6 @@
                 {
                     case "PING":
                         response = "+PONG\r\n";
-                        _Logging.Debug(_Header + "executed: PING -> PONG");
                         break;
 
                     case "ECHO":
@@ -505,7 +504,6 @@
                             // Sent as raw bytes below, skipping the string reply path
                             binaryResponse = respResponse;
                             response = string.Empty;
-                            _Logging.Debug(_Header + $"executed: ECHO (binary preserved) -> {echoBytes.Length} bytes");
                         }
                         else
                         {
@@ -517,8 +515,17 @@
                         if (commandArgs.Length > 1)
                         {
                             string? value = Get(commandArgs[1]);
-                            response = value != null ? $"${value.Length}\r\n{value}\r\n" : FormatNullResponse(clientGuid);
-                            _Logging.Debug(_Header + $"executed: GET {commandArgs[1]} -> {value ?? "(null)"}");
+                            if (value != null)
+                            {
+                                // Written straight into the reply buffer: no reply string, no intermediate array.
+                                binaryResponse = Array.Empty<byte>();
+                                directBytes = AppendLatin1Bulk(replies, value);
+                                response = "$";
+                            }
+                            else
+                            {
+                                response = FormatNullResponse(clientGuid);
+                            }
                         }
                         else
                         {
@@ -529,9 +536,11 @@
                     case "SET":
                         if (commandArgs.Length > 2)
                         {
-                            Set(commandArgs[1], commandArgs[2]);
+                            // Not the public Set: it commits, and committing while holding key locks inverts the store's
+                            // lock order (writer lock, then stripes) and deadlocks concurrent writers. The batch commit in
+                            // OnRequestsParsed saves the write before the reply goes out.
+                            _StringHandler.Set(commandArgs[1], commandArgs[2]);
                             response = "+OK\r\n";
-                            _Logging.Debug(_Header + $"executed: SET {commandArgs[1]} {commandArgs[2]} -> OK");
                         }
                         else
                         {
@@ -548,7 +557,6 @@
                                 if (_Storage.TryRemove(commandArgs[i], out _)) deleted++;
                             }
                             response = $":{deleted}\r\n";
-                            _Logging.Debug(_Header + $"executed: DEL -> {deleted}");
                         }
                         else
                         {
@@ -565,7 +573,6 @@
                                 if (Exists(commandArgs[i])) existing++;
                             }
                             response = $":{existing}\r\n";
-                            _Logging.Debug(_Header + $"executed: EXISTS -> {existing}");
                         }
                         else
                         {
@@ -578,13 +585,11 @@
                         string[] keys = Keys(pattern);
                         string keysArray = string.Join("", keys.Select(k => $"${k.Length}\r\n{k}\r\n"));
                         response = $"*{keys.Length}\r\n{keysArray}";
-                        _Logging.Debug(_Header + $"executed: KEYS {pattern} -> [{string.Join(", ", keys)}]");
                         break;
 
                     case "FLUSHDB":
                         _Storage.Clear();
                         response = "+OK\r\n";
-                        _Logging.Debug(_Header + "executed: FLUSHDB -> OK");
                         break;
 
                     case "AUTH":
@@ -850,7 +855,6 @@
                     case "FLUSHALL":
                         _Router.ClearAll();
                         response = "+OK\r\n";
-                        _Logging.Debug(_Header + "executed: FLUSHALL -> OK");
                         break;
 
                     case "RANDOMKEY":
@@ -861,7 +865,6 @@
                     default:
                         response = UnknownCommandReply(commandArgs);
                         outcome = RedishTelemetry.OutcomeUnknownCommand;
-                        _Logging.Debug(_Header + $"unknown command: {command}");
                         break;
                 }
 
@@ -877,9 +880,11 @@
 
                 stageStart = Stopwatch.GetTimestamp();
                 stageActivity = RedishInstrumentation.StartStage(RedishTelemetry.StageRespond);
-                responseBytes = binaryResponse != null
-                    ? AppendReply(replies, binaryResponse)
-                    : AppendReply(replies, response);
+                responseBytes = directBytes >= 0
+                    ? directBytes
+                    : binaryResponse != null
+                        ? AppendReply(replies, binaryResponse)
+                        : AppendReply(replies, response);
                 RedishInstrumentation.StageCompleted(stageActivity, RedishTelemetry.StageRespond, operation, stageStart, null);
 
                 errorType = RedishInstrumentation.ErrorReplyCode(response);
@@ -907,10 +912,29 @@
         private static int AppendReply(RespReplyBuffer replies, string response)
         {
             // Replies are built as strings whose chars are bytes (values were decoded as Latin-1, and bulk lengths
-            // count chars), so they are encoded back as Latin-1.
-            byte[] bytes = Encoding.Latin1.GetBytes(response);
-            replies.AppendRaw(bytes);
-            return bytes.Length;
+            // count chars), so they are encoded back as Latin-1, straight into the pooled reply buffer.
+            int length = response.Length;
+            if (length == 0) return 0;
+            Span<byte> target = replies.GetSpan(length);
+            int written = Encoding.Latin1.GetBytes(response, target);
+            replies.Advance(written);
+            return written;
+        }
+
+        private static int AppendLatin1Bulk(RespReplyBuffer replies, string value)
+        {
+            // $<len>\r\n<value>\r\n, with the value encoded in place.
+            int before = replies.Length;
+            using (RespBulkScope bulk = replies.BeginBulk())
+            {
+                if (value.Length > 0)
+                {
+                    Span<byte> target = bulk.GetSpan(value.Length);
+                    bulk.Advance(Encoding.Latin1.GetBytes(value, target));
+                }
+            }
+
+            return replies.Length - before;
         }
 
         private static int AppendReply(RespReplyBuffer replies, byte[] response)
@@ -1036,9 +1060,8 @@
 
         private static List<string> KeysOf(CommandInfo? info, string[] args)
         {
-            List<string> keys = new List<string>();
-            if (info == null) return keys;
-            foreach (int index in info.GetKeyIndexes(args.Length)) keys.Add(args[index]);
+            List<string> keys = new List<string>(2);
+            info?.AddKeys(args, keys);
             return keys;
         }
 
@@ -1129,7 +1152,6 @@
             sb.Append("*2\r\n$").Append(next.Length).Append("\r\n").Append(next).Append("\r\n");
             sb.Append('*').Append(keys.Count).Append("\r\n");
             foreach (string key in keys) sb.Append('$').Append(key.Length).Append("\r\n").Append(key).Append("\r\n");
-            _Logging.Debug(_Header + $"executed: SCAN {cursor} -> {keys.Count} keys, next {next}");
             return sb.ToString();
         }
 

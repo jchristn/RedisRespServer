@@ -46,9 +46,14 @@ namespace Test.Shared
                     RespTypedFramingSuite.Build(),
                     RespPipelineSuite.Build(),
                     RespConnectionApiSuite.Build(),
+                    RespClientRegistrySuite.Build(),
                     RespTlsSuite.Build(),
                     RespReplyBufferSuite.Build(),
+                    RespReplyWriterSuite.Build(),
+                    RespReplyReaderSuite.Build(),
                     RespRequestViewSuite.Build(),
+                    RespDetachSuite.Build(),
+                    RespTryParseSuite.Build(),
                     RespWireSuite.Build(),
 
                     // Redish.Server platform - model types (unit)

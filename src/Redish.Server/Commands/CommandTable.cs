@@ -241,6 +241,7 @@ namespace Redish.Server.Commands
         #region Private-Members
 
         private static readonly Dictionary<string, CommandInfo> _ByName = BuildIndex();
+        private static readonly HashSet<string> _Containers = BuildContainers();
 
         #endregion
 
@@ -255,7 +256,7 @@ namespace Redish.Server.Commands
         /// <returns>True when found.</returns>
         public static bool TryGet(string name, out CommandInfo? info)
         {
-            return _ByName.TryGetValue(name.ToLowerInvariant(), out info);
+            return _ByName.TryGetValue(name, out info);
         }
 
         /// <summary>
@@ -267,10 +268,11 @@ namespace Redish.Server.Commands
         public static CommandInfo? Resolve(IReadOnlyList<string> args)
         {
             if (args == null || args.Count == 0) return null;
-            string name = args[0].ToLowerInvariant();
-            if (!_ByName.TryGetValue(name, out CommandInfo? command)) return null;
+            // Case-insensitive lookups allocate nothing; only container commands (CLIENT, CONFIG, ...) build a
+            // "command|subcommand" name.
+            if (!_ByName.TryGetValue(args[0], out CommandInfo? command)) return null;
 
-            if (args.Count > 1 && _ByName.TryGetValue(name + "|" + args[1].ToLowerInvariant(), out CommandInfo? subcommand))
+            if (args.Count > 1 && _Containers.Contains(command.Name) && _ByName.TryGetValue(command.Name + "|" + args[1], out CommandInfo? subcommand))
             {
                 return subcommand;
             }
@@ -301,9 +303,21 @@ namespace Redish.Server.Commands
 
         private static Dictionary<string, CommandInfo> BuildIndex()
         {
-            Dictionary<string, CommandInfo> index = new Dictionary<string, CommandInfo>(StringComparer.Ordinal);
+            Dictionary<string, CommandInfo> index = new Dictionary<string, CommandInfo>(StringComparer.OrdinalIgnoreCase);
             foreach (CommandInfo info in All) index[info.Name] = info;
             return index;
+        }
+
+        private static HashSet<string> BuildContainers()
+        {
+            HashSet<string> containers = new HashSet<string>(StringComparer.Ordinal);
+            foreach (CommandInfo info in All)
+            {
+                int bar = info.Name.IndexOf('|');
+                if (bar > 0) containers.Add(info.Name.Substring(0, bar));
+            }
+
+            return containers;
         }
 
         #endregion

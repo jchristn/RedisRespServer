@@ -36,7 +36,6 @@ namespace Redish.Server.Handlers
         private readonly Func<int> _ConnectedClients;
         private readonly Func<long> _CommandsProcessed;
         private readonly Func<SqliteStoreStatistics?> _StorageStatistics;
-        private readonly string _Header = "[RedishServer] "; // matches the server so log output is unchanged
 
         #endregion
 
@@ -124,7 +123,6 @@ namespace Redish.Server.Handlers
             string infoString = info.ToString().TrimEnd('\r', '\n');
             // Replies are sent as Latin-1 (one byte per char), so carry the UTF-8 bytes of the text one per char.
             string infoWire = System.Text.Encoding.Latin1.GetString(System.Text.Encoding.UTF8.GetBytes(infoString));
-            _Logging.Debug(_Header + $"executed: INFO {string.Join(" ", sections)} -> {infoWire.Length} bytes");
             return $"${infoWire.Length}\r\n{infoWire}\r\n";
         }
 
@@ -136,7 +134,6 @@ namespace Redish.Server.Handlers
         public string HandleDbsizeCommand(string[] commandArgs)
         {
             int count = _KeyCount();
-            _Logging.Debug(_Header + $"executed: DBSIZE -> {count}");
             return $":{count}\r\n";
         }
 

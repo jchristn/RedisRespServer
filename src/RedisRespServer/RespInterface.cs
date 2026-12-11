@@ -38,7 +38,30 @@ namespace RedisResp
         /// <summary>
         /// Raised when an array (prefix: *) is received from a client.
         /// </summary>
-        public event EventHandler<RespDataReceivedEventArgs> ArrayReceived;
+        /// <remarks>
+        /// The interface subscribes to the listener's matching event only while this event, ArrayHandler,
+        /// ArrayEventHandler, DataReceived, DataHandler, or DataEventHandler has a subscriber, so a host that reads
+        /// requests from <see cref="RequestReceived"/> alone does not pay for per-request copies.
+        /// </remarks>
+        public event EventHandler<RespDataReceivedEventArgs> ArrayReceived
+        {
+            add
+            {
+                lock (_SubscriptionLock)
+                {
+                    _ArrayReceived += value;
+                    UpdateDataSubscriptions();
+                }
+            }
+            remove
+            {
+                lock (_SubscriptionLock)
+                {
+                    _ArrayReceived -= value;
+                    UpdateDataSubscriptions();
+                }
+            }
+        }
 
         /// <summary>
         /// Raised when a null value is received from a client.
@@ -48,7 +71,30 @@ namespace RedisResp
         /// <summary>
         /// Raised when any RESP data is received from a client, regardless of type.
         /// </summary>
-        public event EventHandler<RespDataReceivedEventArgs> DataReceived;
+        /// <remarks>
+        /// The interface subscribes to the listener's matching event only while this event, ArrayHandler,
+        /// ArrayEventHandler, DataReceived, DataHandler, or DataEventHandler has a subscriber, so a host that reads
+        /// requests from <see cref="RequestReceived"/> alone does not pay for per-request copies.
+        /// </remarks>
+        public event EventHandler<RespDataReceivedEventArgs> DataReceived
+        {
+            add
+            {
+                lock (_SubscriptionLock)
+                {
+                    _DataReceived += value;
+                    UpdateDataSubscriptions();
+                }
+            }
+            remove
+            {
+                lock (_SubscriptionLock)
+                {
+                    _DataReceived -= value;
+                    UpdateDataSubscriptions();
+                }
+            }
+        }
 
         /// <summary>
         /// Raised when a new client connects to the server.
@@ -138,7 +184,21 @@ namespace RedisResp
         /// Gets or sets the functional handler for array messages.
         /// </summary>
         /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
-        public Func<RespDataReceivedEventArgs, string> ArrayHandler { get; set; }
+        public Func<RespDataReceivedEventArgs, string> ArrayHandler
+        {
+            get
+            {
+                return _ArrayHandler;
+            }
+            set
+            {
+                lock (_SubscriptionLock)
+                {
+                    _ArrayHandler = value;
+                    UpdateDataSubscriptions();
+                }
+            }
+        }
 
         /// <summary>
         /// Gets or sets the functional handler for null messages.
@@ -150,7 +210,21 @@ namespace RedisResp
         /// Gets or sets the functional handler for all data messages.
         /// </summary>
         /// <value>A function that takes RespDataReceivedEventArgs, or null if no handler is set. Its return value is ignored: write replies to <see cref="ClientInfo.Stream"/>.</value>
-        public Func<RespDataReceivedEventArgs, string> DataHandler { get; set; }
+        public Func<RespDataReceivedEventArgs, string> DataHandler
+        {
+            get
+            {
+                return _DataHandler;
+            }
+            set
+            {
+                lock (_SubscriptionLock)
+                {
+                    _DataHandler = value;
+                    UpdateDataSubscriptions();
+                }
+            }
+        }
 
         /// <summary>
         /// Gets or sets the action handler for client connection events.
@@ -198,7 +272,21 @@ namespace RedisResp
         /// Gets or sets the event handler for array messages.
         /// </summary>
         /// <value>An EventHandler for RespDataReceivedEventArgs, or null if no handler is set.</value>
-        public EventHandler<RespDataReceivedEventArgs> ArrayEventHandler { get; set; }
+        public EventHandler<RespDataReceivedEventArgs> ArrayEventHandler
+        {
+            get
+            {
+                return _ArrayEventHandler;
+            }
+            set
+            {
+                lock (_SubscriptionLock)
+                {
+                    _ArrayEventHandler = value;
+                    UpdateDataSubscriptions();
+                }
+            }
+        }
 
         /// <summary>
         /// Gets or sets the event handler for null messages.
@@ -210,7 +298,21 @@ namespace RedisResp
         /// Gets or sets the event handler for all data messages.
         /// </summary>
         /// <value>An EventHandler for RespDataReceivedEventArgs, or null if no handler is set.</value>
-        public EventHandler<RespDataReceivedEventArgs> DataEventHandler { get; set; }
+        public EventHandler<RespDataReceivedEventArgs> DataEventHandler
+        {
+            get
+            {
+                return _DataEventHandler;
+            }
+            set
+            {
+                lock (_SubscriptionLock)
+                {
+                    _DataEventHandler = value;
+                    UpdateDataSubscriptions();
+                }
+            }
+        }
 
         /// <summary>
         /// Gets or sets the event handler for client connection events.
@@ -460,6 +562,16 @@ namespace RedisResp
         #region Private-Members
 
         private readonly RespListener _listener;
+        private readonly object _SubscriptionLock = new object();
+        private EventHandler<RespDataReceivedEventArgs> _ArrayReceived;
+        private EventHandler<RespDataReceivedEventArgs> _DataReceived;
+        private Func<RespDataReceivedEventArgs, string> _ArrayHandler;
+        private Func<RespDataReceivedEventArgs, string> _DataHandler;
+        private EventHandler<RespDataReceivedEventArgs> _ArrayEventHandler;
+        private EventHandler<RespDataReceivedEventArgs> _DataEventHandler;
+        private bool _ArraySubscribed = false;
+        private bool _DataSubscribed = false;
+        private bool _Disposed = false;
 
         #endregion
 
@@ -483,7 +595,6 @@ namespace RedisResp
             _listener.ErrorReceived += OnErrorReceived;
             _listener.IntegerReceived += OnIntegerReceived;
             _listener.BulkStringReceived += OnBulkStringReceived;
-            _listener.ArrayReceived += OnArrayReceived;
             _listener.NullReceived += OnNullReceived;
             _listener.DoubleReceived += OnDoubleReceived;
             _listener.BooleanReceived += OnBooleanReceived;
@@ -494,7 +605,6 @@ namespace RedisResp
             _listener.SetReceived += OnSetReceived;
             _listener.AttributeReceived += OnAttributeReceived;
             _listener.PushReceived += OnPushReceived;
-            _listener.DataReceived += OnDataReceived;
             _listener.ClientConnected += OnClientConnected;
             _listener.ClientDisconnected += OnClientDisconnected;
             _listener.ErrorOccurred += OnErrorOccurred;
@@ -522,7 +632,15 @@ namespace RedisResp
                 _listener.ErrorReceived -= OnErrorReceived;
                 _listener.IntegerReceived -= OnIntegerReceived;
                 _listener.BulkStringReceived -= OnBulkStringReceived;
-                _listener.ArrayReceived -= OnArrayReceived;
+                lock (_SubscriptionLock)
+                {
+                    _Disposed = true;
+                    if (_ArraySubscribed) _listener.ArrayReceived -= OnArrayReceived;
+                    if (_DataSubscribed) _listener.DataReceived -= OnDataReceived;
+                    _ArraySubscribed = false;
+                    _DataSubscribed = false;
+                }
+
                 _listener.NullReceived -= OnNullReceived;
                 _listener.DoubleReceived -= OnDoubleReceived;
                 _listener.BooleanReceived -= OnBooleanReceived;
@@ -533,7 +651,6 @@ namespace RedisResp
                 _listener.SetReceived -= OnSetReceived;
                 _listener.AttributeReceived -= OnAttributeReceived;
                 _listener.PushReceived -= OnPushReceived;
-                _listener.DataReceived -= OnDataReceived;
                 _listener.ClientConnected -= OnClientConnected;
                 _listener.ClientDisconnected -= OnClientDisconnected;
                 _listener.ErrorOccurred -= OnErrorOccurred;
@@ -548,6 +665,39 @@ namespace RedisResp
         #endregion
 
         #region Private-Methods
+
+        /// <summary>
+        /// Subscribes to the listener's ArrayReceived and DataReceived only while something here would receive them, so
+        /// the listener builds per-request event arguments only when a host uses them. Called under the subscription lock.
+        /// </summary>
+        private void UpdateDataSubscriptions()
+        {
+            if (_listener == null || _Disposed) return;
+
+            bool wantArray = _ArrayReceived != null || _ArrayHandler != null || _ArrayEventHandler != null;
+            if (wantArray && !_ArraySubscribed)
+            {
+                _listener.ArrayReceived += OnArrayReceived;
+                _ArraySubscribed = true;
+            }
+            else if (!wantArray && _ArraySubscribed)
+            {
+                _listener.ArrayReceived -= OnArrayReceived;
+                _ArraySubscribed = false;
+            }
+
+            bool wantData = _DataReceived != null || _DataHandler != null || _DataEventHandler != null;
+            if (wantData && !_DataSubscribed)
+            {
+                _listener.DataReceived += OnDataReceived;
+                _DataSubscribed = true;
+            }
+            else if (!wantData && _DataSubscribed)
+            {
+                _listener.DataReceived -= OnDataReceived;
+                _DataSubscribed = false;
+            }
+        }
 
         /// <summary>
         /// Handles simple string received events from the underlying RespListener.
@@ -604,9 +754,9 @@ namespace RedisResp
         /// <param name="e">The event data containing the array information.</param>
         private void OnArrayReceived(object sender, RespDataReceivedEventArgs e)
         {
-            ArrayReceived?.Invoke(this, e);
-            ArrayHandler?.Invoke(e);
-            ArrayEventHandler?.Invoke(this, e);
+            _ArrayReceived?.Invoke(this, e);
+            _ArrayHandler?.Invoke(e);
+            _ArrayEventHandler?.Invoke(this, e);
         }
 
         /// <summary>
@@ -628,9 +778,9 @@ namespace RedisResp
         /// <param name="e">The event data containing the received data information.</param>
         private void OnDataReceived(object sender, RespDataReceivedEventArgs e)
         {
-            DataReceived?.Invoke(this, e);
-            DataHandler?.Invoke(e);
-            DataEventHandler?.Invoke(this, e);
+            _DataReceived?.Invoke(this, e);
+            _DataHandler?.Invoke(e);
+            _DataEventHandler?.Invoke(this, e);
         }
 
         /// <summary>

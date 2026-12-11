@@ -26,7 +26,6 @@ namespace Redish.Server.Handlers
 
         private readonly LoggingModule _Logging;
         private readonly StorageBase _Storage;
-        private readonly string _Header = "[RedishServer] "; // matches the server so log output is unchanged
 
         #endregion
 
@@ -92,7 +91,6 @@ namespace Redish.Server.Handlers
                         }
                     }
 
-                    _Logging.Debug(_Header + $"executed: HGETALL {key} -> {allFields.Length / 2} fields (RESP{(int)respVersion})");
                     return response.ToString();
                 }
                 else
@@ -104,12 +102,10 @@ namespace Redish.Server.Handlers
             // Empty array/map for non-existent key
             if (respVersion == RespVersionEnum.RESP3)
             {
-                _Logging.Debug(_Header + $"executed: HGETALL {key} -> 0 fields (key not found, RESP3)");
                 return "%0\r\n";
             }
             else
             {
-                _Logging.Debug(_Header + $"executed: HGETALL {key} -> 0 fields (key not found, RESP2)");
                 return "*0\r\n";
             }
         }
@@ -159,7 +155,6 @@ namespace Redish.Server.Handlers
                 if (wasNewField) fieldsAdded++;
             }
 
-            _Logging.Debug(_Header + $"executed: HSET {key} -> {fieldsAdded} fields added");
             return $":{fieldsAdded}\r\n";
         }
 
@@ -185,12 +180,10 @@ namespace Redish.Server.Handlers
                     string fieldValue = hashValue.GetField(field);
                     if (fieldValue != null)
                     {
-                        _Logging.Debug(_Header + $"executed: HGET {key} {field} -> {fieldValue}");
                         return $"${fieldValue.Length}\r\n{fieldValue}\r\n";
                     }
                     else
                     {
-                        _Logging.Debug(_Header + $"executed: HGET {key} {field} -> (null)");
                         return "$-1\r\n";
                     }
                 }
@@ -200,7 +193,6 @@ namespace Redish.Server.Handlers
                 }
             }
 
-            _Logging.Debug(_Header + $"executed: HGET {key} {field} -> (null) - key not found");
             return "$-1\r\n";
         }
 
@@ -245,7 +237,6 @@ namespace Redish.Server.Handlers
                 }
             }
 
-            _Logging.Debug(_Header + $"executed: HDEL {key} -> {fieldsRemoved} fields removed");
             return $":{fieldsRemoved}\r\n";
         }
 
@@ -268,7 +259,6 @@ namespace Redish.Server.Handlers
                 if (redisValue is HashValue hashValue)
                 {
                     int count = hashValue.FieldCount;
-                    _Logging.Debug(_Header + $"executed: HLEN {key} -> {count}");
                     return $":{count}\r\n";
                 }
                 else
@@ -277,7 +267,6 @@ namespace Redish.Server.Handlers
                 }
             }
 
-            _Logging.Debug(_Header + $"executed: HLEN {key} -> 0 (key not found)");
             return ":0\r\n";
         }
 
@@ -317,7 +306,6 @@ namespace Redish.Server.Handlers
 
             if (!_Storage.TryGetValue(key, out RedisValue value) || value.IsExpired)
             {
-                _Logging.Debug(_Header + $"executed: HSCAN {key} {cursor} -> empty hash (key does not exist)");
                 return "*2\r\n$1\r\n0\r\n*0\r\n";
             }
 
@@ -353,7 +341,6 @@ namespace Redish.Server.Handlers
                 response.Append($"${field.Value.Length}\r\n{field.Value}\r\n");
             }
 
-            _Logging.Debug(_Header + $"executed: HSCAN {key} {cursor} -> {resultFields.Count} field pairs");
             return response.ToString();
         }
 
@@ -372,7 +359,6 @@ namespace Redish.Server.Handlers
 
             if (!_Storage.TryGetValue(key, out RedisValue value) || value.IsExpired)
             {
-                _Logging.Debug(_Header + $"executed: HEXISTS {key} {field} -> 0 (key does not exist)");
                 return ":0\r\n";
             }
 
@@ -382,7 +368,6 @@ namespace Redish.Server.Handlers
             }
 
             bool exists = hashValue.Fields.ContainsKey(field);
-            _Logging.Debug(_Header + $"executed: HEXISTS {key} {field} -> {(exists ? 1 : 0)}");
             return $":{(exists ? 1 : 0)}\r\n";
         }
 
@@ -426,7 +411,6 @@ namespace Redish.Server.Handlers
                 hashValue.SetField(field, value);
             }
 
-            _Logging.Debug(_Header + $"executed: HMSET {key} -> {pairCount} field-value pairs set");
             return "+OK\r\n";
         }
 

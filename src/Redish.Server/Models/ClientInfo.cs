@@ -78,6 +78,24 @@
         public string? LastCommand { get; set; }
 
         /// <summary>
+        /// Gets or sets the client's address as Redis reports it (<c>addr</c>): ip:port, captured at connect.
+        /// </summary>
+        /// <value>The remote address.</value>
+        public string Address { get; set; } = "unknown:0";
+
+        /// <summary>
+        /// Gets or sets the local address the client connected to (<c>laddr</c>): ip:port, captured at connect.
+        /// </summary>
+        /// <value>The local address.</value>
+        public string LocalAddress { get; set; } = "unknown:0";
+
+        /// <summary>
+        /// Gets or sets the listener's record of the connection, from the connect event.
+        /// </summary>
+        /// <value>The connection, or null.</value>
+        public RedisResp.ClientInfo? Connection { get; set; }
+
+        /// <summary>
         /// Initializes a new instance of the <see cref="ClientInfo"/> class.
         /// </summary>
         /// <remarks>

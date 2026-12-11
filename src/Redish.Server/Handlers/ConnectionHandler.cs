@@ -95,7 +95,6 @@ namespace Redish.Server.Handlers
                 && _Users.TryGet("default", out AclUser? defaultUser) && defaultUser != null && defaultUser.Enabled && defaultUser.NoPass)
             {
                 RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeNotRequired);
-                _Logging.Debug(_Header + "executed: AUTH [password] -> ERR (no password configured for default)");
                 return "-ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?\r\n";
             }
 
@@ -103,13 +102,11 @@ namespace Redish.Server.Handlers
             if (user == null)
             {
                 RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeFailure);
-                _Logging.Debug(_Header + "executed: AUTH -> WRONGPASS");
                 return "-WRONGPASS invalid username-password pair or user is disabled.\r\n";
             }
 
             if (_ClientInfos.TryGetValue(clientGuid, out ClientInfo clientInfo)) clientInfo.User = user;
             RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeSuccess);
-            _Logging.Debug(_Header + "executed: AUTH -> OK (" + user.Name + ")");
             return "+OK\r\n";
         }
 
@@ -158,14 +155,9 @@ namespace Redish.Server.Handlers
                     {
                         clientInfo.Name = commandArgs[2];
                         
-                        // Also set the name in the RespListener's ClientInfo if available
-                        RedisResp.ClientInfo respClientInfo = _Resp.Listener.RetrieveClientByGuid(clientGuid);
-                        if (respClientInfo != null)
-                        {
-                            respClientInfo.Name = commandArgs[2];
-                        }
+                        // Also set the name on the listener's record of the connection.
+                        if (clientInfo.Connection != null) clientInfo.Connection.Name = commandArgs[2];
                         
-                        _Logging.Debug(_Header + $"executed: CLIENT SETNAME {commandArgs[2]} -> OK");
                         return "+OK\r\n";
                     }
                     return "-ERR client not found\r\n";
@@ -191,7 +183,6 @@ namespace Redish.Server.Handlers
                                 break;
                         }
                         
-                        _Logging.Debug(_Header + $"executed: CLIENT SETINFO {commandArgs[2]} {commandArgs[3]} -> OK");
                         return "+OK\r\n";
                     }
                     return "-ERR client not found\r\n";
@@ -199,7 +190,6 @@ namespace Redish.Server.Handlers
                 case "ID":
                     if (_ClientInfos.TryGetValue(clientGuid, out ClientInfo idInfo))
                     {
-                        _Logging.Debug(_Header + $"executed: CLIENT ID -> {idInfo.ClientId}");
                         return $":{idInfo.ClientId}\r\n";
                     }
                     return "-ERR client not found\r\n";
@@ -209,10 +199,8 @@ namespace Redish.Server.Handlers
                     {
                         if (string.IsNullOrEmpty(nameInfo.Name))
                         {
-                            _Logging.Debug(_Header + "executed: CLIENT GETNAME -> (nil)");
                             return "$-1\r\n";
                         }
-                        _Logging.Debug(_Header + $"executed: CLIENT GETNAME -> {nameInfo.Name}");
                         return $"${nameInfo.Name.Length}\r\n{nameInfo.Name}\r\n";
                     }
                     return "-ERR client not found\r\n";
@@ -306,7 +294,6 @@ namespace Redish.Server.Handlers
                 if (setName != null) clientInfo.Name = setName;
             }
 
-            _Logging.Debug(_Header + $"executed: HELLO -> RESP{protocolVersion}");
 
             string version = _Settings.RedisCompatibilityVersion ?? "7.0.0";
             long id = clientInfo?.ClientId ?? 0;
@@ -343,7 +330,6 @@ namespace Redish.Server.Handlers
             // Check if the database index is within the configured range
             if (databaseIndex >= _Settings.DatabaseCount)
             {
-                _Logging.Debug(_Header + $"executed: SELECT {databaseIndex} -> ERR (out of range, max: {_Settings.DatabaseCount - 1})");
                 return "-ERR DB index is out of range\r\n";
             }
 
@@ -353,7 +339,6 @@ namespace Redish.Server.Handlers
                 clientInfo.SelectedDatabase = databaseIndex;
             }
 
-            _Logging.Debug(_Header + $"executed: SELECT {databaseIndex} -> OK");
             return "+OK\r\n";
         }
 
@@ -384,7 +369,7 @@ namespace Redish.Server.Handlers
         }
 
         // CLIENT KILL ip:port (old form: +OK or an error), or CLIENT KILL <filter> <value> ... (new form: the number of
-        // clients closed). Filters: ID, ADDR, USER, MAXAGE, SKIPME (default yes). A client that kills itself is closed
+        // clients closed). Filters: ID, ADDR, LADDR, USER, MAXAGE, SKIPME (default yes). A client that kills itself is closed
         // once its replies are written.
         private string HandleClientKillCommand(string[] commandArgs, Guid clientGuid)
         {
@@ -393,9 +378,8 @@ namespace Redish.Server.Handlers
                 string address = commandArgs[2];
                 foreach (KeyValuePair<Guid, ClientInfo> kvp in _ClientInfos)
                 {
-                    if (!string.Equals(AddressOf(kvp.Key), address, StringComparison.Ordinal)) continue;
+                    if (!string.Equals(kvp.Value.Address, address, StringComparison.Ordinal)) continue;
                     KillClient(kvp.Key, kvp.Value, clientGuid);
-                    _Logging.Debug(_Header + $"executed: CLIENT KILL {address} -> OK");
                     return "+OK\r\n";
                 }
 
@@ -406,6 +390,7 @@ namespace Redish.Server.Handlers
 
             long? id = null;
             string? addr = null;
+            string? laddr = null;
             string? user = null;
             long? maxAge = null;
             bool skipMe = true;
@@ -421,6 +406,9 @@ namespace Redish.Server.Handlers
                         break;
                     case "ADDR":
                         addr = value;
+                        break;
+                    case "LADDR":
+                        laddr = value;
                         break;
                     case "USER":
                         user = value;
@@ -445,14 +433,14 @@ namespace Redish.Server.Handlers
                 ClientInfo candidate = kvp.Value;
                 if (skipMe && kvp.Key == clientGuid) continue;
                 if (id != null && candidate.ClientId != id.Value) continue;
-                if (addr != null && !string.Equals(AddressOf(kvp.Key), addr, StringComparison.Ordinal)) continue;
+                if (addr != null && !string.Equals(candidate.Address, addr, StringComparison.Ordinal)) continue;
+                if (laddr != null && !string.Equals(candidate.LocalAddress, laddr, StringComparison.Ordinal)) continue;
                 if (user != null && !string.Equals(candidate.User?.Name ?? "default", user, StringComparison.Ordinal)) continue;
                 if (maxAge != null && (long)(DateTime.UtcNow - candidate.ConnectedAt).TotalSeconds < maxAge.Value) continue;
                 KillClient(kvp.Key, candidate, clientGuid);
                 killed++;
             }
 
-            _Logging.Debug(_Header + $"executed: CLIENT KILL -> {killed}");
             return $":{killed}\r\n";
         }
 
@@ -467,12 +455,6 @@ namespace Redish.Server.Handlers
             _Resp.Listener.DisconnectClientByGuid(target, "client kill");
         }
 
-        private string AddressOf(Guid clientGuid)
-        {
-            RedisResp.ClientInfo? respClientInfo = _Resp.Listener.RetrieveClientByGuid(clientGuid);
-            return respClientInfo?.RemoteEndPoint?.ToString() ?? "unknown:0";
-        }
-
         private string HandleClientListCommand()
         {
             StringBuilder sb = new System.Text.StringBuilder();
@@ -482,9 +464,7 @@ namespace Redish.Server.Handlers
                 Guid guid = kvp.Key;
                 ClientInfo clientInfo = kvp.Value;
 
-                // Try to get additional connection info from RespListener
-                RedisResp.ClientInfo? respClientInfo = _Resp.Listener.RetrieveClientByGuid(guid);
-                string addr = respClientInfo?.RemoteEndPoint?.ToString() ?? "unknown:0";
+                string addr = clientInfo.Address;
 
                 // Calculate age and idle time in seconds
                 long age = (long)(DateTime.UtcNow - clientInfo.ConnectedAt).TotalSeconds;
@@ -494,6 +474,7 @@ namespace Redish.Server.Handlers
                 // Format: id=<id> addr=<addr> name=<name> age=<age> idle=<idle> flags=<flags> db=<db> sub=<sub> psub=<psub> ...
                 sb.Append($"id={clientInfo.ClientId} ");
                 sb.Append($"addr={addr} ");
+                sb.Append($"laddr={clientInfo.LocalAddress} ");
                 sb.Append($"name={clientInfo.Name ?? ""} ");
                 sb.Append($"age={age} ");
                 sb.Append($"idle={idle} ");
@@ -520,7 +501,6 @@ namespace Redish.Server.Handlers
             }
 
             string result = sb.ToString().TrimEnd('\n');
-            _Logging.Debug(_Header + $"executed: CLIENT LIST -> {_ClientInfos.Count} clients");
             return $"${result.Length}\r\n{result}\r\n";
         }
 
@@ -531,8 +511,7 @@ namespace Redish.Server.Handlers
                 return "-ERR client not found\r\n";
             }
 
-            RedisResp.ClientInfo? respClientInfo = _Resp.Listener.RetrieveClientByGuid(clientGuid);
-            string addr = respClientInfo?.RemoteEndPoint?.ToString() ?? "unknown:0";
+            string addr = clientInfo.Address;
 
             long age = (long)(DateTime.UtcNow - clientInfo.ConnectedAt).TotalSeconds;
             long idle = (long)(DateTime.UtcNow - clientInfo.LastActivityUtc).TotalSeconds;
@@ -540,6 +519,7 @@ namespace Redish.Server.Handlers
             StringBuilder sb = new System.Text.StringBuilder();
             sb.Append($"id={clientInfo.ClientId} ");
             sb.Append($"addr={addr} ");
+            sb.Append($"laddr={clientInfo.LocalAddress} ");
             sb.Append($"name={clientInfo.Name ?? ""} ");
             sb.Append($"age={age} ");
             sb.Append($"idle={idle} ");
@@ -564,7 +544,6 @@ namespace Redish.Server.Handlers
             sb.Append($"user={clientInfo.User?.Name ?? "default"} ");
 
             string result = sb.ToString().TrimEnd();
-            _Logging.Debug(_Header + $"executed: CLIENT INFO -> {result}");
             return $"${result.Length}\r\n{result}\r\n";
         }
 

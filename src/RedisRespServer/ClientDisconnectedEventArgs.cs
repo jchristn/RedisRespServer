@@ -32,6 +32,13 @@ namespace RedisResp
         public IPEndPoint RemoteEndPoint { get; set; }
 
         /// <summary>
+        /// Gets or sets the local endpoint of the socket the client was connected to, as in
+        /// <see cref="ClientConnectedEventArgs.LocalEndPoint"/>.
+        /// </summary>
+        /// <value>The socket's local endpoint, or null when it could not be read.</value>
+        public IPEndPoint LocalEndPoint { get; set; } = null;
+
+        /// <summary>
         /// Gets or sets the timestamp when the client disconnected.
         /// </summary>
         /// <value>The UTC timestamp of the disconnection.</value>

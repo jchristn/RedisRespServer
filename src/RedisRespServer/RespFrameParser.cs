@@ -18,8 +18,13 @@ namespace RedisResp
     /// as slices (<see cref="RespRequest"/>).
     /// </para>
     /// <para>
-    /// In copy-out mode (<see cref="RespRequestReader"/>) every argument gets its own array and the parser consumes
-    /// everything except a partly received line before returning, so the caller only keeps that line.
+    /// In copy-out mode (<see cref="RespRequestReader.TryRead"/>) every argument gets its own array and the parser
+    /// consumes everything except a partly received line before returning, so the caller only keeps that line.
+    /// </para>
+    /// <para>
+    /// In view-only mode (<see cref="RespRequestReader.TryParse(ReadOnlySpan{byte}, out int, out RespProtocolErrorEnum, Span{Range}, out int)"/>)
+    /// no argument gets its own array, whatever its length: nothing is consumed until the request is complete, and every
+    /// argument is a slice of the window (or, for an inline argument with quotes, of the target's scratch buffer).
     /// </para>
     /// <para>The line, integer, and error rules are Redis 8.12.1's; see <see cref="RespWire"/>.</para>
     /// </remarks>
@@ -153,6 +158,7 @@ namespace RedisResp
         private readonly RespFramingEnum _Framing;
         private readonly bool _Validate;
         private readonly bool _CopyOut;
+        private readonly bool _ViewOnly;
         private readonly Guid _Client;
 
         private int _Mode = ModeIdle;
@@ -189,8 +195,12 @@ namespace RedisResp
         /// <param name="validateTerminator">Whether bulk terminators and header line ends must be CRLF.</param>
         /// <param name="client">The connection's GUID, passed to <see cref="RespListenerSettings.AuthenticationRequired"/>.</param>
         /// <param name="copyOut">Whether every argument gets its own array and the window is consumed on every call.</param>
-        internal RespFrameParser(RespListenerSettings settings, RespFramingEnum framing, bool validateTerminator, Guid client, bool copyOut)
+        /// <param name="viewOnly">Whether no argument gets its own array and nothing is consumed before a request is
+        /// complete. Only with <see cref="RespFramingEnum.Redis"/> and without copy-out.</param>
+        internal RespFrameParser(RespListenerSettings settings, RespFramingEnum framing, bool validateTerminator, Guid client, bool copyOut, bool viewOnly = false)
         {
+            if (viewOnly && (copyOut || framing != RespFramingEnum.Redis)) throw new ArgumentException("View-only parsing needs Redis framing without copy-out.", nameof(viewOnly));
+            _ViewOnly = viewOnly;
             _Settings = settings ?? throw new ArgumentNullException(nameof(settings));
             _Framing = framing;
             _Validate = validateTerminator;
@@ -271,6 +281,19 @@ namespace RedisResp
             kind = _LineKind;
             ErrorKind = kind;
             return true;
+        }
+
+        /// <summary>
+        /// Gets how many more bytes the request in progress needs at least, when a bulk header has been read and its
+        /// payload and CRLF are not all in the window yet (view-only mode); otherwise 0.
+        /// </summary>
+        /// <param name="windowLength">The length of the window passed to the last <see cref="TryRead"/>.</param>
+        /// <returns>The bytes needed, or 0 when not known.</returns>
+        internal long BytesNeeded(int windowLength)
+        {
+            if (_Mode != ModeRequest || _Bulk != null || _ElemLen < 0) return 0;
+            long needed = (long)_ElemPayload + _ElemLen + 2 - windowLength;
+            return needed > 0 ? needed : 0;
         }
 
         /// <summary>
@@ -386,7 +409,8 @@ namespace RedisResp
                 }
                 else if (_ElemLen >= 0)
                 {
-                    if (_ElemPayload + _ElemLen + 2 > w.Length) return RespParseStatusEnum.Incomplete;
+                    // In long arithmetic: in view-only mode the length may be close to Int32.MaxValue.
+                    if ((long)_ElemPayload + _ElemLen + 2 > w.Length) return RespParseStatusEnum.Incomplete;
                     if (_Validate && (w[_ElemPayload + _ElemLen] != (byte)'\r' || w[_ElemPayload + _ElemLen + 1] != (byte)'\n'))
                         return Fail(RespProtocolErrorEnum.InvalidBulkLength, 0);
                     Target.AddWindow(_ElemPayload, _ElemLen);
@@ -445,7 +469,7 @@ namespace RedisResp
                 if (len > _Settings.GetMaxBulkLength()) return Fail(RespProtocolErrorEnum.InvalidBulkLength, 0);
                 if (len > RespWire.UnauthenticatedBulkMax && AuthenticationRequired()) return Fail(RespProtocolErrorEnum.UnauthenticatedBulkLength, 0);
 
-                if (_CopyOut || len >= RespWire.OwnedBulkThreshold)
+                if (_CopyOut || (!_ViewOnly && len >= RespWire.OwnedBulkThreshold))
                 {
                     StartOwnedBulk(ref w, ref consumed, (int)len, (byte)'$');
                 }
@@ -1002,7 +1026,7 @@ namespace RedisResp
 
                 if (scratch)
                 {
-                    target.AddScratch(scratchStart, target.ScratchLength - scratchStart);
+                    target.AddScratch(scratchStart, target.ScratchLength - scratchStart, argStart, p - argStart);
                 }
                 else
                 {

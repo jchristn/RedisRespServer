@@ -20,7 +20,6 @@ namespace Redish.Server.Handlers
     {
         private readonly StorageBase _Storage;
         private readonly LoggingModule _Logging;
-        private readonly string _Header = "[StreamHandler]";
 
         /// <summary>
         /// Initializes a new instance of the <see cref="StreamHandler"/> class.
@@ -69,7 +68,6 @@ namespace Redish.Server.Handlers
             try
             {
                 string actualId = streamValue.XAdd(id, fields);
-                _Logging.Debug(_Header + $"Executed: XADD {key} {id} -> {actualId}");
                 return $"${actualId.Length}\r\n{actualId}\r\n";
             }
             catch (Exception ex)
@@ -117,7 +115,6 @@ namespace Redish.Server.Handlers
                             response.Append($"${field.Value.Length}\r\n{field.Value}\r\n");
                         }
                     }
-                    _Logging.Debug(_Header + $"Executed: XRANGE {key} {start} {end} -> {entries.Length} entries");
                     return response.ToString();
                 }
                 else
@@ -127,7 +124,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: XRANGE {key} {start} {end} -> empty stream");
                 return "*0\r\n";
             }
         }
@@ -153,7 +149,6 @@ namespace Redish.Server.Handlers
                 if (value is StreamValue streamValue)
                 {
                     int length = streamValue.XLen();
-                    _Logging.Debug(_Header + $"Executed: XLEN {key} -> {length}");
                     return $":{length}\r\n";
                 }
                 else
@@ -163,7 +158,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: XLEN {key} -> 0");
                 return ":0\r\n";
             }
         }
@@ -190,7 +184,6 @@ namespace Redish.Server.Handlers
                 if (value is StreamValue streamValue)
                 {
                     int deleted = streamValue.XDel(ids);
-                    _Logging.Debug(_Header + $"Executed: XDEL {key} -> {deleted}");
                     return $":{deleted}\r\n";
                 }
                 else
@@ -200,7 +193,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: XDEL {key} -> 0");
                 return ":0\r\n";
             }
         }
@@ -294,7 +286,6 @@ namespace Redish.Server.Handlers
                     else
                         response.Append("$-1\r\n");
                     
-                    _Logging.Debug(_Header + $"Executed: XINFO STREAM {key} -> stream info");
                     return response.ToString();
                 }
                 else
@@ -304,7 +295,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: XINFO STREAM {key} -> no such key");
                 return "-ERR no such key\r\n";
             }
         }
@@ -323,7 +313,6 @@ namespace Redish.Server.Handlers
             string key = commandArgs[2];
             
             // For simplicity, return empty array since we don't implement consumer groups
-            _Logging.Debug(_Header + $"Executed: XINFO GROUPS {key} -> empty");
             return "*0\r\n";
         }
 
@@ -342,7 +331,6 @@ namespace Redish.Server.Handlers
             string group = commandArgs[3];
             
             // For simplicity, return empty array since we don't implement consumer groups
-            _Logging.Debug(_Header + $"Executed: XINFO CONSUMERS {key} {group} -> empty");
             return "*0\r\n";
         }
     }

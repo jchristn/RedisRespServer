@@ -71,7 +71,7 @@ namespace Test.Shared.Suites
                     RespReplyBuffer buffer = new RespReplyBuffer();
                     Check.Throws<ArgumentException>(() => buffer.AppendSimpleString("a\r\nb"));
                     Check.Throws<ArgumentException>(() => buffer.AppendError("a\nb"));
-                    Check.Throws<ArgumentNullException>(() => buffer.AppendSimpleString(null));
+                    Check.Throws<ArgumentNullException>(() => buffer.AppendSimpleString((string)null));
                     Check.Throws<ArgumentOutOfRangeException>(() => buffer.AppendArrayHeader(-2));
                     Check.Throws<ArgumentOutOfRangeException>(() => new RespReplyBuffer(4));
                     buffer.AppendInteger(1);

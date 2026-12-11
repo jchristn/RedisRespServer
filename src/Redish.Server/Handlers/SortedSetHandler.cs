@@ -20,7 +20,6 @@ namespace Redish.Server.Handlers
     {
         private readonly StorageBase _Storage;
         private readonly LoggingModule _Logging;
-        private readonly string _Header = "[SortedSetHandler]";
 
         /// <summary>
         /// Initializes a new instance of the <see cref="SortedSetHandler"/> class.
@@ -68,7 +67,6 @@ namespace Redish.Server.Handlers
             try
             {
                 int added = sortedSetValue.ZAdd(scoreMembers);
-                _Logging.Debug(_Header + $"Executed: ZADD {key} -> {added}");
                 return $":{added}\r\n";
             }
             catch
@@ -99,7 +97,6 @@ namespace Redish.Server.Handlers
                 if (value is SortedSetValue sortedSetValue)
                 {
                     int removed = sortedSetValue.ZRem(members);
-                    _Logging.Debug(_Header + $"Executed: ZREM {key} -> {removed}");
                     return $":{removed}\r\n";
                 }
                 else
@@ -109,7 +106,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: ZREM {key} -> 0");
                 return ":0\r\n";
             }
         }
@@ -138,12 +134,10 @@ namespace Redish.Server.Handlers
                     double? score = sortedSetValue.ZScore(member);
                     if (score.HasValue)
                     {
-                        _Logging.Debug(_Header + $"Executed: ZSCORE {key} {member} -> {score.Value}");
                         return $"${score.Value.ToString().Length}\r\n{score.Value}\r\n";
                     }
                     else
                     {
-                        _Logging.Debug(_Header + $"Executed: ZSCORE {key} {member} -> (nil)");
                         return "$-1\r\n";
                     }
                 }
@@ -154,7 +148,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: ZSCORE {key} {member} -> (nil)");
                 return "$-1\r\n";
             }
         }
@@ -180,7 +173,6 @@ namespace Redish.Server.Handlers
                 if (value is SortedSetValue sortedSetValue)
                 {
                     int count = sortedSetValue.ZCard();
-                    _Logging.Debug(_Header + $"Executed: ZCARD {key} -> {count}");
                     return $":{count}\r\n";
                 }
                 else
@@ -190,7 +182,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: ZCARD {key} -> 0");
                 return ":0\r\n";
             }
         }
@@ -226,7 +217,6 @@ namespace Redish.Server.Handlers
                     {
                         response.Append($"${item.Length}\r\n{item}\r\n");
                     }
-                    _Logging.Debug(_Header + $"Executed: ZRANGE {key} {start} {stop} -> {range.Length} elements");
                     return response.ToString();
                 }
                 else
@@ -236,7 +226,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"Executed: ZRANGE {key} {start} {stop} -> empty list");
                 return "*0\r\n";
             }
         }
@@ -275,7 +264,6 @@ namespace Redish.Server.Handlers
             }
 
             double newScore = sortedSetValue.ZIncrBy(increment, member);
-            _Logging.Debug(_Header + $"Executed: ZINCRBY {key} {increment} {member} -> {newScore}");
             return $"${newScore.ToString().Length}\r\n{newScore}\r\n";
         }
     }

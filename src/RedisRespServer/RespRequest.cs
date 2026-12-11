@@ -1,6 +1,7 @@
 namespace RedisResp
 {
     using System;
+    using System.Buffers;
 
     /// <summary>
     /// A client request (an array of bulk strings or an inline command) as a view over the connection's receive
@@ -12,7 +13,8 @@ namespace RedisResp
     /// <see cref="RespListener.RequestsParsed"/> event of the same batch has been raised and its handlers have
     /// returned. After that the listener reuses the receive buffer and this instance. Reading an invalidated request
     /// throws <see cref="InvalidOperationException"/>; a reference kept until the instance is reused for a later
-    /// request sees that request instead. To keep an argument, call <see cref="ToArray"/> or <see cref="TryTakeOwned"/>.
+    /// request sees that request instead. To keep an argument, call <see cref="ToArray"/> or <see cref="TryTakeOwned"/>;
+    /// to keep the whole request, call <see cref="Detach"/>.
     /// </para>
     /// <para>
     /// Bulk strings of 16 KiB and more are received into their own array, which <see cref="TryTakeOwned"/> hands
@@ -116,6 +118,8 @@ namespace RedisResp
         private int _Count = 0;
         private int[] _Offset = new int[8];
         private int[] _Length = new int[8];
+        private int[] _RawOffset = new int[8];
+        private int[] _RawLength = new int[8];
         private byte[] _Kind = new byte[8];
         private byte[][] _Owned = new byte[8][];
         private bool[] _Taken = new bool[8];
@@ -201,6 +205,49 @@ namespace RedisResp
             return true;
         }
 
+        /// <summary>
+        /// Copies the request into an <see cref="OwnedRespRequest"/> that stays valid after the batch ends, until it is
+        /// disposed.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Arguments of 16 KiB and more, which already have their own array, are moved into the owned request without a
+        /// copy: <see cref="TryTakeOwned"/> fails for them afterwards. Everything else is copied once into a single
+        /// buffer rented from <see cref="ArrayPool{T}.Shared"/>. When <see cref="Wire"/> is available, that buffer holds
+        /// the wire bytes and the arguments are slices of them, so the wire costs no second copy.
+        /// </para>
+        /// <para>
+        /// An argument the host already took with <see cref="TryTakeOwned"/> is copied into its own array instead.
+        /// Dispose the owned request to return its buffers to the pool.
+        /// </para>
+        /// </remarks>
+        /// <returns>The owned request.</returns>
+        /// <exception cref="InvalidOperationException">Thrown when the request is no longer valid.</exception>
+        public OwnedRespRequest Detach()
+        {
+            EnsureValid();
+            return DetachUnchecked();
+        }
+
+        /// <summary>
+        /// Detaches the request as <see cref="Detach"/> does, unless its wire size is above a limit, so a host can
+        /// refuse to hold oversized requests.
+        /// </summary>
+        /// <param name="maxBytes">The largest <see cref="Size"/> to detach, in bytes.</param>
+        /// <param name="owned">The owned request; null when the request is larger than <paramref name="maxBytes"/>.</param>
+        /// <returns>True when the request was detached.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when maxBytes is negative.</exception>
+        /// <exception cref="InvalidOperationException">Thrown when the request is no longer valid.</exception>
+        public bool TryDetach(int maxBytes, out OwnedRespRequest owned)
+        {
+            if (maxBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+            EnsureValid();
+            owned = null;
+            if (_Size > maxBytes) return false;
+            owned = DetachUnchecked();
+            return true;
+        }
+
         #endregion
 
 
@@ -254,6 +301,8 @@ namespace RedisResp
             while (size < capacity) size *= 2;
             Array.Resize(ref _Offset, size);
             Array.Resize(ref _Length, size);
+            Array.Resize(ref _RawOffset, size);
+            Array.Resize(ref _RawLength, size);
             Array.Resize(ref _Kind, size);
             Array.Resize(ref _Owned, size);
             Array.Resize(ref _Taken, size);
@@ -324,12 +373,16 @@ namespace RedisResp
         /// </summary>
         /// <param name="start">The start in the scratch buffer.</param>
         /// <param name="length">The length.</param>
-        internal void AddScratch(int start, int length)
+        /// <param name="rawStart">The offset of the argument as written (quotes and escapes) from the window start.</param>
+        /// <param name="rawLength">The length of the argument as written.</param>
+        internal void AddScratch(int start, int length, int rawStart, int rawLength)
         {
             EnsureCapacity(_Count + 1);
             _Kind[_Count] = KindScratch;
             _Offset[_Count] = start;
             _Length[_Count] = length;
+            _RawOffset[_Count] = rawStart;
+            _RawLength[_Count] = rawLength;
             _Owned[_Count] = null;
             _Taken[_Count] = false;
             _Count++;
@@ -416,6 +469,38 @@ namespace RedisResp
         }
 
         /// <summary>
+        /// Gets whether an argument was unescaped into the scratch buffer (an inline argument with quotes).
+        /// </summary>
+        /// <param name="index">The argument index.</param>
+        /// <returns>True for a scratch argument.</returns>
+        internal bool IsScratch(int index)
+        {
+            return _Kind[index] == KindScratch;
+        }
+
+        /// <summary>
+        /// Gets where an argument is in the parse window: its bytes for a window slice, or the argument as written
+        /// (quotes and escapes included) for a scratch argument. Not meaningful for an owned argument.
+        /// </summary>
+        /// <param name="index">The argument index.</param>
+        /// <returns>The range in the window.</returns>
+        internal Range WindowRange(int index)
+        {
+            if (_Kind[index] == KindScratch) return new Range(_RawOffset[index], _RawOffset[index] + _RawLength[index]);
+            return new Range(_Offset[index], _Offset[index] + _Length[index]);
+        }
+
+        /// <summary>
+        /// Gets a scratch argument's unescaped bytes.
+        /// </summary>
+        /// <param name="index">The argument index.</param>
+        /// <returns>The bytes.</returns>
+        internal ReadOnlySpan<byte> ScratchSpan(int index)
+        {
+            return new ReadOnlySpan<byte>(_Scratch, _Offset[index], _Length[index]);
+        }
+
+        /// <summary>
         /// Gets an owned argument's array without taking it.
         /// </summary>
         /// <param name="index">The argument index.</param>
@@ -423,6 +508,88 @@ namespace RedisResp
         internal byte[] PeekOwned(int index)
         {
             return _Owned[index];
+        }
+
+        private OwnedRespRequest DetachUnchecked()
+        {
+            int count = _Count;
+            int wireLength = (_WireLength >= 0 && _Base != null) ? _WireLength : -1;
+
+            // Size the one buffer: the wire when it is contiguous (window arguments are slices of it), otherwise the
+            // window arguments back to back; then the unescaped inline arguments.
+            int copied = wireLength >= 0 ? wireLength : 0;
+            bool anyOwned = false;
+            for (int i = 0; i < count; i++)
+            {
+                switch (_Kind[i])
+                {
+                    case KindOwned:
+                        anyOwned = true;
+                        break;
+                    case KindScratch:
+                        copied += _Length[i];
+                        break;
+                    default:
+                        if (wireLength < 0) copied += _Length[i];
+                        break;
+                }
+            }
+
+            byte[] data = copied == 0 ? Array.Empty<byte>() : ArrayPool<byte>.Shared.Rent(copied);
+            int[] table = ArrayPool<int>.Shared.Rent(Math.Max(1, count * 2));
+            byte[][] owned = anyOwned ? ArrayPool<byte[]>.Shared.Rent(count) : null;
+
+            int at = 0;
+            if (wireLength >= 0)
+            {
+                Buffer.BlockCopy(_Base, _BaseOffset, data, 0, wireLength);
+                at = wireLength;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                int length = _Length[i];
+                table[2 * i + 1] = length;
+                switch (_Kind[i])
+                {
+                    case KindOwned:
+                        table[2 * i] = -1;
+                        if (_Taken[i])
+                        {
+                            // The host took this array: it is no longer the request's to move.
+                            byte[] copy = length == 0 ? Array.Empty<byte>() : GC.AllocateUninitializedArray<byte>(length);
+                            Buffer.BlockCopy(_Owned[i], 0, copy, 0, length);
+                            owned[i] = copy;
+                        }
+                        else
+                        {
+                            owned[i] = _Owned[i];
+                            _Taken[i] = true;
+                        }
+
+                        break;
+                    case KindScratch:
+                        Buffer.BlockCopy(_Scratch, _Offset[i], data, at, length);
+                        table[2 * i] = at;
+                        at += length;
+                        break;
+                    default:
+                        if (wireLength >= 0)
+                        {
+                            table[2 * i] = _Offset[i];
+                        }
+                        else
+                        {
+                            Buffer.BlockCopy(_Base, _BaseOffset + _Offset[i], data, at, length);
+                            table[2 * i] = at;
+                            at += length;
+                        }
+
+                        break;
+                }
+            }
+
+            return new OwnedRespRequest(data, table, owned, count, wireLength, _Size, _IsInline);
         }
 
         private void EnsureValid()

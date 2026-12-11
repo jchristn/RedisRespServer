@@ -15,7 +15,7 @@
     "LogFilename": "./redish.log",
     "ConsoleLogging": true,
     "EnableColors": true,
-    "MinimumSeverity": 0
+    "MinimumSeverity": 1
   },
   "Storage": {
     "Mode": "Sqlite",

@@ -68,6 +68,17 @@ namespace Redish.Server.Storage
         /// <returns>A scope that releases the locks when disposed.</returns>
         public KeyLockScope Acquire(int database, IEnumerable<string> keys)
         {
+            if (keys is IReadOnlyList<string> list)
+            {
+                if (list.Count == 1) return AcquireOne(database, list[0]);
+
+                // Stripes are taken in ascending order, each once, so two commands never wait on each other in a cycle.
+                int[] sorted = new int[list.Count];
+                for (int i = 0; i < sorted.Length; i++) sorted[i] = StripeOf(database, list[i]);
+                Array.Sort(sorted);
+                return Enter(Distinct(sorted));
+            }
+
             SortedSet<int> stripes = new SortedSet<int>();
             foreach (string key in keys) stripes.Add(StripeOf(database, key));
             return Enter(stripes);
@@ -81,7 +92,9 @@ namespace Redish.Server.Storage
         /// <returns>A scope that releases the lock when disposed.</returns>
         public KeyLockScope AcquireOne(int database, string key)
         {
-            return Enter(new int[] { StripeOf(database, key) });
+            object gate = _Stripes[StripeOf(database, key)];
+            Monitor.Enter(gate);
+            return new KeyLockScope(gate);
         }
 
         /// <summary>
@@ -99,6 +112,17 @@ namespace Redish.Server.Storage
 
 
         #region Private-Methods
+
+        private static IEnumerable<int> Distinct(int[] sorted)
+        {
+            int previous = -1;
+            foreach (int stripe in sorted)
+            {
+                if (stripe == previous) continue;
+                previous = stripe;
+                yield return stripe;
+            }
+        }
 
         private KeyLockScope Enter(IEnumerable<int> stripes)
         {

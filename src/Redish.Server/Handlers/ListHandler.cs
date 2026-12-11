@@ -24,7 +24,6 @@ namespace Redish.Server.Handlers
 
         private readonly LoggingModule _Logging;
         private readonly StorageBase _Storage;
-        private readonly string _Header = "[RedishServer] "; // matches the server so log output is unchanged
 
         #endregion
 
@@ -76,7 +75,6 @@ namespace Redish.Server.Handlers
             }
 
             int newLength = listValue.RPush(values);
-            _Logging.Debug(_Header + $"executed: RPUSH {key} -> {newLength}");
             return $":{newLength}\r\n";
         }
 
@@ -108,7 +106,6 @@ namespace Redish.Server.Handlers
             }
 
             int newLength = listValue.LPush(values);
-            _Logging.Debug(_Header + $"executed: LPUSH {key} -> {newLength}");
             return $":{newLength}\r\n";
         }
 
@@ -131,10 +128,8 @@ namespace Redish.Server.Handlers
                     string? popped = listValue.RPop();
                     if (popped == null)
                     {
-                        _Logging.Debug(_Header + $"executed: RPOP {key} -> (nil)");
                         return "$-1\r\n";
                     }
-                    _Logging.Debug(_Header + $"executed: RPOP {key} -> {popped}");
                     return $"${popped.Length}\r\n{popped}\r\n";
                 }
                 else
@@ -144,7 +139,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"executed: RPOP {key} -> (nil)");
                 return "$-1\r\n";
             }
         }
@@ -168,10 +162,8 @@ namespace Redish.Server.Handlers
                     string? popped = listValue.LPop();
                     if (popped == null)
                     {
-                        _Logging.Debug(_Header + $"executed: LPOP {key} -> (nil)");
                         return "$-1\r\n";
                     }
-                    _Logging.Debug(_Header + $"executed: LPOP {key} -> {popped}");
                     return $"${popped.Length}\r\n{popped}\r\n";
                 }
                 else
@@ -181,7 +173,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"executed: LPOP {key} -> (nil)");
                 return "$-1\r\n";
             }
         }
@@ -211,7 +202,6 @@ namespace Redish.Server.Handlers
                     {
                         response.Append($"${item.Length}\r\n{item}\r\n");
                     }
-                    _Logging.Debug(_Header + $"executed: LRANGE {key} {start} {stop} -> {range.Length} elements");
                     return response.ToString();
                 }
                 else
@@ -221,7 +211,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"executed: LRANGE {key} {start} {stop} -> empty list");
                 return "*0\r\n";
             }
         }
@@ -243,7 +232,6 @@ namespace Redish.Server.Handlers
                 if (value is ListValue listValue)
                 {
                     int length = listValue.LLen();
-                    _Logging.Debug(_Header + $"executed: LLEN {key} -> {length}");
                     return $":{length}\r\n";
                 }
                 else
@@ -253,7 +241,6 @@ namespace Redish.Server.Handlers
             }
             else
             {
-                _Logging.Debug(_Header + $"executed: LLEN {key} -> 0");
                 return ":0\r\n";
             }
         }

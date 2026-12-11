@@ -2,6 +2,54 @@
 
 Notes from current version:
 
+RedisRespServer 0.5.0 and Redish.Server v0.5.0 (images `jchristn77/redish:v0.5.0` and `jchristn77/redish-ui:v0.5.0`)
+
+Library
+- Reply writer. `RespReplyBuffer` implements `IBufferWriter<byte>`; `BeginBulk()` returns a `RespBulkScope` that
+  serializers such as `Utf8JsonWriter` write a bulk into, with the length written on dispose. `WrittenSpan`,
+  `WrittenMemory`, `CopyTo`, `TryCopyTo`, and a synchronous `Flush(Stream)`. `ReadOnlySpan<byte>` overloads of
+  `AppendSimpleString` and `AppendError` (CR and LF rejected). RESP3 writers: map, set, push, attribute, double,
+  boolean, null, null array, big number, verbatim string. They follow the new `Protocol` property and write Redis's
+  RESP2 equivalents in RESP2. Doubles are formatted exactly as Redis formats them. No allocation per reply after
+  warm-up. Source note: `AppendSimpleString(null)` and `AppendError(null)` with a literal `null` are now ambiguous;
+  write `(string)null`.
+- `RespReplyReader`: reads RESP2 and RESP3 replies (streamed forms included) incrementally from a span or a
+  `ReadOnlySequence<byte>`, with `consumed` covering one whole reply. A zero-allocation token walk
+  (`RespReplyToken`) or a tree (`RespReplyValue`); depth, element, bulk, and line limits with distinct errors
+  (`RespReplyErrorEnum`); push replies flagged; never throws on malformed input.
+- `RespRequest.Detach()` and `TryDetach(maxBytes, out OwnedRespRequest)`: keep a whole request after its batch.
+  Small arguments and the wire bytes are copied once into one pooled buffer; arguments of 16 KiB or more are moved in.
+  `OwnedRespRequest` has the view's read API; `Dispose` returns the buffer, and use after dispose throws.
+- `RespRequestReader.TryParse` over `ReadOnlySpan<byte>` or `ReadOnlySequence<byte>`: a resumable, allocation-free
+  parser for proxies and inspectors, with the listener's framing, limits, and errors. `buffer[..consumed]` is the
+  request's original bytes and each `Range` locates an argument. New `RespParseStatusEnum.NeedMoreRanges`,
+  `BytesNeeded`, `TryGetUnescaped`, and `HasUnescapedArguments`. `TryRead` is unchanged.
+- Lock-free client registry: `RetrieveClientByGuid` takes no lock, new `TryRetrieveClient`, `ConnectedClientsCount`
+  is a counter, `RetrieveClients` returns a weakly consistent snapshot. Racing disconnects still raise
+  `ClientDisconnected` once.
+- `ClientConnectedEventArgs` adds `Client`, `LocalEndPoint` (the socket's own address), `IsTls`, `TlsProtocol`, and
+  `ClientCertificate`; `ClientDisconnectedEventArgs` adds `LocalEndPoint`.
+- `RespInterface` subscribes to the listener's `ArrayReceived` and `DataReceived` only while one of its array or data
+  events or handlers is set. Before, every `RespInterface` host paid for a copy of every argument and an event-args
+  object per request even when it read only `RequestReceived`.
+
+Redish.Server
+- Fixed: in `Sqlite` mode, two connections sending `SET` at the same time deadlocked the server (the `SET` command
+  committed while holding its key lock, the reverse of the store's lock order). Present in v0.2.0 and v0.2.1.
+- Fixed: the `Logging` settings were never applied, so every command logged a Debug line to the console and a syslog
+  datagram. They are applied now, and the shipped default `MinimumSeverity` is 1 (Info). The per-command
+  "executed" debug lines, which also wrote keys and values to the log, are removed; telemetry spans cover commands.
+- Server GC. Requests are read from the zero-copy request view, replies are encoded straight into the pooled reply
+  buffer, RAM storage has no global lock, and command lookup and key locks allocate less.
+- `CLIENT LIST` and `CLIENT INFO` report `laddr`; `CLIENT KILL` accepts `LADDR`. Client addresses come from the
+  connect event instead of listener lookups.
+- See `REDIS_PERFORMANCE_COMPARISON.md` for measurements against Redis 8.12.1.
+
+Dashboard
+- Version 0.5.0, no functional change.
+
+---
+
 Redish.Server v0.2.1 (images `jchristn77/redish:v0.2.1` and `jchristn77/redish-ui:v0.2.1`; the RedisRespServer
 package is unchanged at 0.4.0)
 

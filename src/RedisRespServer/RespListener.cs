@@ -1,6 +1,7 @@
 namespace RedisResp
 {
     using System;
+    using System.Collections.Concurrent;
     using System.Collections.Generic;
     using System.Diagnostics;
     using System.IO;
@@ -205,10 +206,7 @@ namespace RedisResp
         {
             get
             {
-                lock (_ClientsLock)
-                {
-                    return _Clients.Count;
-                }
+                return Volatile.Read(ref _ClientCount);
             }
         }
 
@@ -254,8 +252,8 @@ namespace RedisResp
         private volatile bool _IsListening;
         private CancellationToken _Token = CancellationToken.None;
         private long _LastSecurityLog = 0;
-        private readonly Dictionary<Guid, ClientInfo> _Clients = new Dictionary<Guid, ClientInfo>();
-        private readonly object _ClientsLock = new object();
+        private readonly ConcurrentDictionary<Guid, ClientInfo> _Clients = new ConcurrentDictionary<Guid, ClientInfo>();
+        private int _ClientCount = 0;
 
         #endregion
 
@@ -300,15 +298,13 @@ namespace RedisResp
         /// </summary>
         /// <returns>An array of ClientInfo objects representing all connected clients.</returns>
         /// <remarks>
-        /// This method returns a snapshot of all connected clients at the time of the call.
-        /// The returned array is thread-safe and will not be modified by the server.
+        /// This method returns a snapshot of the connected clients, taken without a lock. It is weakly consistent: a
+        /// client connecting or disconnecting during the call may or may not be included. The returned array is not
+        /// modified by the server.
         /// </remarks>
         public ClientInfo[] RetrieveClients()
         {
-            lock (_ClientsLock)
-            {
-                return _Clients.Values.ToArray();
-            }
+            return _Clients.Values.ToArray();
         }
 
         /// <summary>
@@ -329,15 +325,23 @@ namespace RedisResp
         /// <param name="clientGuid">The GUID of the client to retrieve.</param>
         /// <returns>The ClientInfo object for the specified client, or null if not found.</returns>
         /// <remarks>
-        /// This method is thread-safe and returns null if the specified client is not connected.
+        /// This method is thread-safe, takes no lock, and returns null if the specified client is not connected.
         /// </remarks>
         public ClientInfo RetrieveClientByGuid(Guid clientGuid)
         {
-            lock (_ClientsLock)
-            {
-                _Clients.TryGetValue(clientGuid, out ClientInfo clientInfo);
-                return clientInfo;
-            }
+            _Clients.TryGetValue(clientGuid, out ClientInfo clientInfo);
+            return clientInfo;
+        }
+
+        /// <summary>
+        /// Gets information about a specific client by its GUID, without a lock.
+        /// </summary>
+        /// <param name="clientGuid">The GUID of the client to retrieve.</param>
+        /// <param name="client">The client when it is connected; otherwise null.</param>
+        /// <returns>True when the client is connected.</returns>
+        public bool TryRetrieveClient(Guid clientGuid, out ClientInfo client)
+        {
+            return _Clients.TryGetValue(clientGuid, out client);
         }
 
         /// <summary>
@@ -366,12 +370,7 @@ namespace RedisResp
         {
             if (clientGuid == Guid.Empty) throw new ArgumentException("Client GUID cannot be empty.", nameof(clientGuid));
 
-            ClientInfo clientInfo;
-            lock (_ClientsLock)
-            {
-                if (!_Clients.TryGetValue(clientGuid, out clientInfo)) return false;
-                _Clients.Remove(clientGuid);
-            }
+            if (!RemoveClient(clientGuid, out ClientInfo clientInfo)) return false;
 
             clientInfo.RequestClose(reason ?? ReasonServerDisconnect, RespTelemetry.CloseServerDisconnect);
             CloseSocket(clientInfo, true);
@@ -428,8 +427,7 @@ namespace RedisResp
         {
             if (clientGuid == Guid.Empty) throw new ArgumentException("Client GUID cannot be empty.", nameof(clientGuid));
 
-            ClientInfo client = RetrieveClientByGuid(clientGuid);
-            if (client == null) return false;
+            if (!_Clients.TryGetValue(clientGuid, out ClientInfo client)) return false;
 
             if (finalReply.Length > 0)
             {
@@ -521,11 +519,10 @@ namespace RedisResp
             {
             }
 
-            ClientInfo[] clients;
-            lock (_ClientsLock)
+            List<ClientInfo> clients = new List<ClientInfo>();
+            foreach (Guid guid in _Clients.Keys.ToArray())
             {
-                clients = _Clients.Values.ToArray();
-                _Clients.Clear();
+                if (RemoveClient(guid, out ClientInfo removed)) clients.Add(removed);
             }
 
             List<Task> closing = new List<Task>();
@@ -567,6 +564,19 @@ namespace RedisResp
 
 
         #region Private-Methods
+
+        /// <summary>
+        /// Removes a client from the registry. The single gate for every removal path, so a client is counted out once.
+        /// </summary>
+        /// <param name="clientGuid">The client.</param>
+        /// <param name="client">The removed client, when this call removed it.</param>
+        /// <returns>True when this call removed the client.</returns>
+        private bool RemoveClient(Guid clientGuid, out ClientInfo client)
+        {
+            if (!_Clients.TryRemove(clientGuid, out client)) return false;
+            Interlocked.Decrement(ref _ClientCount);
+            return true;
+        }
 
         /// <summary>
         /// Raises the <see cref="SimpleStringReceived"/> event.
@@ -1038,10 +1048,12 @@ namespace RedisResp
 
             IPEndPoint remoteEndPoint;
             IPEndPoint localEndPoint;
+            IPEndPoint socketLocalEndPoint;
             try
             {
                 remoteEndPoint = (IPEndPoint)tcpClient.Client.RemoteEndPoint;
                 localEndPoint = tcpClient.Client.LocalEndPoint as IPEndPoint;
+                socketLocalEndPoint = localEndPoint;
             }
             catch
             {
@@ -1098,10 +1110,7 @@ namespace RedisResp
             if (tlsStream != null) clientInfo.SetStream(tlsStream, true, tlsStream.RemoteCertificate);
             else clientInfo.SetStream(tcpClient.GetStream(), false, null);
 
-            lock (_ClientsLock)
-            {
-                _Clients[clientGuid] = clientInfo;
-            }
+            if (_Clients.TryAdd(clientGuid, clientInfo)) Interlocked.Increment(ref _ClientCount);
 
             RespInstrumentation.ConnectionAccepted(tlsStream != null);
             long connectionStart = Stopwatch.GetTimestamp();
@@ -1117,7 +1126,13 @@ namespace RedisResp
                 {
                     GUID = clientGuid,
                     RemoteEndPoint = remoteEndPoint,
-                    ProxyHeader = proxyHeader
+                    LocalEndPoint = socketLocalEndPoint,
+                    ConnectedUtc = clientInfo.ConnectedUtc,
+                    ProxyHeader = proxyHeader,
+                    Client = clientInfo,
+                    IsTls = tlsStream != null,
+                    TlsProtocol = tlsStream != null ? tlsStream.SslProtocol : SslProtocols.None,
+                    ClientCertificate = tlsStream?.RemoteCertificate
                 });
 
                 // A listener stopped while ClientConnected ran has already closed this connection.
@@ -1148,10 +1163,7 @@ namespace RedisResp
             {
                 registration.Dispose();
 
-                lock (_ClientsLock)
-                {
-                    _Clients.Remove(clientGuid);
-                }
+                RemoveClient(clientGuid, out ClientInfo _);
 
                 if (clientInfo.CloseReason != null)
                 {
@@ -1188,6 +1200,7 @@ namespace RedisResp
                     {
                         GUID = clientGuid,
                         RemoteEndPoint = clientInfo.RemoteEndPoint,
+                        LocalEndPoint = socketLocalEndPoint,
                         Reason = closeReason
                     });
                 }

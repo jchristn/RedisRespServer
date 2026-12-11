@@ -25,6 +25,8 @@ namespace Test.Shared.Suites
         private const string SuiteId = "RespInlineProtocol";
         private static readonly object _VectorsLock = new object();
         private static List<string> _OpenPayloads = null;
+        private static List<WireStep> _AllSteps = null;
+        private static bool _Collecting = false;
 
         #endregion
 
@@ -40,13 +42,22 @@ namespace Test.Shared.Suites
         {
             lock (_VectorsLock)
             {
-                if (_OpenPayloads == null)
-                {
-                    _OpenPayloads = new List<string>();
-                    Build();
-                }
-
+                EnsureVectors();
                 return _OpenPayloads.ToList();
+            }
+        }
+
+        /// <summary>
+        /// Returns every step of RRS-INL-01 to 14 (open, closed with a protocol error, and pending), for the parser
+        /// cases that compare readers on the same corpus.
+        /// </summary>
+        /// <returns>The steps.</returns>
+        public static IReadOnlyList<WireStep> AllSteps()
+        {
+            lock (_VectorsLock)
+            {
+                EnsureVectors();
+                return _AllSteps.ToList();
             }
         }
 
@@ -228,14 +239,31 @@ namespace Test.Shared.Suites
 
         #region Private-Methods
 
+        private static void EnsureVectors()
+        {
+            if (_OpenPayloads != null) return;
+            _OpenPayloads = new List<string>();
+            _AllSteps = new List<WireStep>();
+            _Collecting = true;
+            try
+            {
+                Build();
+            }
+            finally
+            {
+                _Collecting = false;
+            }
+        }
+
         private static TestCaseDescriptor Case(string id, string name, WireStep[] steps)
         {
             int number = Int32.Parse(id.Substring(id.Length - 2));
-            if (_OpenPayloads != null && _OpenPayloads.Count < 1000 && number <= 12)
+            if (_Collecting)
             {
                 foreach (WireStep step in steps)
                 {
-                    if (!step.ExpectClose && step.Probe) _OpenPayloads.Add(String.Join("", step.Writes));
+                    if (number <= 12 && !step.ExpectClose && step.Probe) _OpenPayloads.Add(String.Join("", step.Writes));
+                    _AllSteps.Add(step);
                 }
             }
 

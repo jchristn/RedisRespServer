@@ -151,6 +151,46 @@ namespace Test.Shared.Suites
                     }
                 }),
 
+                Cases.Async(SuiteId, "concurrent-set-no-deadlock", "32 connections sending SET, GET and INCR on shared keys at once all complete (no lock-order deadlock)", async ct =>
+                {
+                    using (ServerFixture server = await ServerFixture.StartAsync(StorageModeEnum.Sqlite))
+                    {
+                        List<Task> workers = new List<Task>();
+                        for (int w = 0; w < 32; w++)
+                        {
+                            int worker = w;
+                            workers.Add(Task.Run(async () =>
+                            {
+                                using (RespRawClient client = await server.ConnectAsync())
+                                {
+                                    for (int round = 0; round < 25; round++)
+                                    {
+                                        List<string[]> batch = new List<string[]>();
+                                        for (int k = 0; k < 8; k++)
+                                        {
+                                            batch.Add(new[] { "SET", "shared:" + ((worker + k + round) % 16), "w" + worker });
+                                            batch.Add(new[] { "GET", "shared:" + ((worker * 3 + k) % 16) });
+                                        }
+
+                                        batch.Add(new[] { "INCR", "counter" });
+                                        await Pipeline.SendAsync(client, batch);
+                                        await Pipeline.SendOneAsync(client, "SET", "solo:" + worker, round.ToString());
+                                    }
+                                }
+                            }));
+                        }
+
+                        Task all = Task.WhenAll(workers);
+                        Check.True(await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(30), ct)) == all, "every worker finished within 30 s (a deadlock hangs here)");
+                        await all;
+                        using (RespRawClient client = await server.ConnectAsync())
+                        {
+                            Check.Equal("800", (string)await Pipeline.SendOneAsync(client, "GET", "counter"), "every INCR applied");
+                            Check.Equal(1L, CountRows(server, 0, "counter"), "counter saved");
+                        }
+                    }
+                }),
+
                 Cases.Async(SuiteId, "acknowledged-write-in-file", "An acknowledged write is in the database file before the reply arrives", async ct =>
                 {
                     using (ServerFixture server = await ServerFixture.StartAsync(StorageModeEnum.Sqlite))

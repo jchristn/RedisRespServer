@@ -21,7 +21,6 @@ namespace Redish.Server.Handlers
 
         private readonly LoggingModule _Logging;
         private readonly ServerSettings _Settings;
-        private readonly string _Header = "[RedishServer] "; // matches the server so log output is unchanged
 
         #endregion
 
@@ -70,16 +69,13 @@ namespace Redish.Server.Handlers
                     switch (parameter)
                     {
                         case "slave-read-only":
-                            _Logging.Debug(_Header + "executed: CONFIG GET slave-read-only -> no");
                             return "*2\r\n$15\r\nslave-read-only\r\n$2\r\nno\r\n";
                             
                         case "databases":
                             string dbCount = _Settings.DatabaseCount.ToString();
-                            _Logging.Debug(_Header + $"executed: CONFIG GET databases -> {dbCount}");
                             return $"*2\r\n$9\r\ndatabases\r\n${dbCount.Length}\r\n{dbCount}\r\n";
                             
                         default:
-                            _Logging.Debug(_Header + $"executed: CONFIG GET {parameter} -> (empty)");
                             return "*0\r\n";
                     }
 
@@ -107,7 +103,6 @@ namespace Redish.Server.Handlers
                     // Return proper SENTINEL MASTERS format - array of master info arrays  
                     // Each master is an array of field-value pairs
                     // For compatibility, return one mock master entry
-                    _Logging.Debug(_Header + "executed: SENTINEL MASTERS -> mock master data");
                     return "*1\r\n" + // 1 master
                            "*30\r\n" + // 15 field-value pairs (30 elements total)
                            "$4\r\nname\r\n$9\r\nmymaster\r\n" +
@@ -149,7 +144,6 @@ namespace Redish.Server.Handlers
             {
                 case "NODES":
                     // Return error indicating cluster not enabled
-                    _Logging.Debug(_Header + "executed: CLUSTER NODES -> cluster not enabled");
                     return "-ERR This instance has cluster support disabled\r\n";
                     
                 default:
@@ -174,7 +168,6 @@ namespace Redish.Server.Handlers
             
             // For StackExchange.Redis, we just need to acknowledge the subscription
             // Real pub/sub functionality would require more complex state management
-            _Logging.Debug(_Header + $"executed: SUBSCRIBE {channel} -> OK (client: {clientGuid})");
             
             // Return subscription confirmation in Redis pub/sub format
             return $"*3\r\n$9\r\nsubscribe\r\n${channel.Length}\r\n{channel}\r\n:1\r\n";
@@ -190,7 +183,6 @@ namespace Redish.Server.Handlers
         {
             string channel = commandArgs.Length > 1 ? commandArgs[1] : "*";
             
-            _Logging.Debug(_Header + $"executed: UNSUBSCRIBE {channel} -> OK (client: {clientGuid})");
             
             // Return unsubscription confirmation in Redis pub/sub format
             return $"*3\r\n$11\r\nunsubscribe\r\n${channel.Length}\r\n{channel}\r\n:0\r\n";
@@ -212,7 +204,6 @@ namespace Redish.Server.Handlers
             string message = commandArgs[2];
             
             // For basic compatibility, just return 0 subscribers
-            _Logging.Debug(_Header + $"executed: PUBLISH {channel} -> 0 subscribers");
             return ":0\r\n";
         }
 
@@ -224,7 +215,6 @@ namespace Redish.Server.Handlers
         public string HandleCommandCommand(string[] commandArgs)
         {
             // Basic COMMAND implementation - return empty array for compatibility
-            _Logging.Debug(_Header + "executed: COMMAND -> (empty list for compatibility)");
             return "*0\r\n";
         }
 
@@ -235,7 +225,6 @@ namespace Redish.Server.Handlers
         /// <returns>The RESP-encoded reply.</returns>
         public string HandleRoleCommand(string[] commandArgs)
         {
-            _Logging.Debug(_Header + "executed: ROLE -> master");
             // Return master role with replication info
             return "*3\r\n$6\r\nmaster\r\n:0\r\n*0\r\n";
         }
@@ -249,7 +238,6 @@ namespace Redish.Server.Handlers
         {
             long unixTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             int microseconds = DateTimeOffset.UtcNow.Microsecond;
-            _Logging.Debug(_Header + $"executed: TIME -> {unixTime}");
             
             return $"*2\r\n${unixTime.ToString().Length}\r\n{unixTime}\r\n${microseconds.ToString().Length}\r\n{microseconds}\r\n";
         }
@@ -270,7 +258,6 @@ namespace Redish.Server.Handlers
             switch (subCommand)
             {
                 case "USAGE":
-                    _Logging.Debug(_Header + "executed: MEMORY USAGE -> 1024");
                     return ":1024\r\n";
                     
                 default:
@@ -294,7 +281,6 @@ namespace Redish.Server.Handlers
             switch (subCommand)
             {
                 case "LIST":
-                    _Logging.Debug(_Header + "executed: MODULE LIST -> (empty)");
                     return "*0\r\n";
                     
                 default:
@@ -318,11 +304,9 @@ namespace Redish.Server.Handlers
             switch (subCommand)
             {
                 case "LATEST":
-                    _Logging.Debug(_Header + "executed: LATENCY LATEST -> (empty)");
                     return "*0\r\n";
                     
                 case "HISTORY":
-                    _Logging.Debug(_Header + "executed: LATENCY HISTORY -> (empty)");
                     return "*0\r\n";
                     
                 default:

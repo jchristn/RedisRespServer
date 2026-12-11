@@ -48,6 +48,57 @@ namespace Test.Shared.Suites
                     Check.Throws<ArgumentNullException>(() => new RespInterface(null));
                 }),
 
+                Cases.Sync(SuiteId, "data-events-on-demand", "The listener builds per-request event args only while the interface has an Array or Data subscriber", () =>
+                {
+                    using (RespListener listener = new RespListener(PortAllocator.GetFreePort()))
+                    using (RespInterface resp = new RespInterface(listener))
+                    {
+                        Check.False(listener.NeedsDataEventArgs, "nothing subscribed");
+                        resp.RequestReceived += (s, e) => { };
+                        Check.False(listener.NeedsDataEventArgs, "RequestReceived alone needs no event args");
+
+                        EventHandler<RespDataReceivedEventArgs> handler = (s, e) => { };
+                        resp.ArrayReceived += handler;
+                        Check.True(listener.NeedsDataEventArgs, "ArrayReceived subscribed");
+                        resp.ArrayReceived -= handler;
+                        Check.False(listener.NeedsDataEventArgs, "ArrayReceived unsubscribed");
+
+                        resp.DataHandler = e => null;
+                        Check.True(listener.NeedsDataEventArgs, "DataHandler set");
+                        resp.DataHandler = null;
+                        Check.False(listener.NeedsDataEventArgs, "DataHandler cleared");
+
+                        resp.ArrayEventHandler = handler;
+                        resp.DataReceived += handler;
+                        resp.ArrayEventHandler = null;
+                        Check.True(listener.NeedsDataEventArgs, "DataReceived still subscribed");
+                        resp.DataReceived -= handler;
+                        Check.False(listener.NeedsDataEventArgs, "all removed");
+
+                        resp.ArrayHandler = e => null;
+                    }
+                }),
+
+                Cases.Async(SuiteId, "array-handler-still-delivers", "A handler set after construction still receives requests", async ct =>
+                {
+                    int port = PortAllocator.GetFreePort();
+                    using (RespListener listener = new RespListener(port))
+                    using (RespInterface resp = new RespInterface(listener))
+                    {
+                        TaskCompletionSource<string> got = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        resp.ArrayReceived += (s, e) => got.TrySetResult(System.Text.Encoding.ASCII.GetString(e.Arguments[0]));
+                        await listener.StartAsync();
+                        using (RespRawClient client = new RespRawClient())
+                        {
+                            await client.ConnectAsync("127.0.0.1", port);
+                            await client.SendAsync("*1\r\n$4\r\nPING\r\n");
+                            Task done = await Task.WhenAny(got.Task, Task.Delay(5000, ct));
+                            Check.True(done == got.Task, "ArrayReceived raised");
+                            Check.Equal("PING", got.Task.Result);
+                        }
+                    }
+                }),
+
                 Cases.Sync(SuiteId, "listener-property", "The Listener property exposes the wrapped listener", () =>
                 {
                     using (RespListener l = new RespListener(PortAllocator.GetFreePort()))

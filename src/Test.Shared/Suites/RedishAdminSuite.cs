@@ -131,6 +131,23 @@ namespace Test.Shared.Suites
                     }
                 }),
 
+                Cases.Async(suiteId, "client-laddr", "CLIENT LIST and CLIENT INFO report laddr, and CLIENT KILL LADDR closes clients on that address", async ct =>
+                {
+                    using (ServerFixture server = await ServerFixture.StartAsync(mode))
+                    using (RespRawClient admin = await server.ConnectAsync())
+                    using (RespRawClient victim = await server.ConnectAsync())
+                    {
+                        string info = (string)await Pipeline.SendOneAsync(admin, "CLIENT", "INFO");
+                        Check.StringContains("laddr=127.0.0.1:" + server.Port + " ", info, "CLIENT INFO laddr");
+                        string list = (string)await Pipeline.SendOneAsync(admin, "CLIENT", "LIST");
+                        Check.StringContains("laddr=127.0.0.1:" + server.Port + " ", list, "CLIENT LIST laddr");
+                        long victimId = (long)await Pipeline.SendOneAsync(victim, "CLIENT", "ID");
+                        Check.Equal(0L, (long)await Pipeline.SendOneAsync(admin, "CLIENT", "KILL", "LADDR", "127.0.0.1:1"), "no client on another address");
+                        Check.Equal(1L, (long)await Pipeline.SendOneAsync(admin, "CLIENT", "KILL", "LADDR", "127.0.0.1:" + server.Port), "the other client, not the caller");
+                        await WaitUntilGone(admin, victimId);
+                    }
+                }),
+
                 Cases.Async(suiteId, "client-kill-errors", "CLIENT KILL rejects unknown clients and bad filters", async ct =>
                 {
                     await WithClient(mode, async c =>

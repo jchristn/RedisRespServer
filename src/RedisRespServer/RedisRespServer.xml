@@ -39,6 +39,43 @@
             </summary>
             <value>The PROXY protocol header, or null.</value>
         </member>
+        <member name="P:RedisResp.ClientConnectedEventArgs.LocalEndPoint">
+            <summary>
+            Gets or sets the local endpoint of the socket the client connected to: the listener's address and port.
+            A host with several listeners can tell them apart without a lookup.
+            </summary>
+            <value>The socket's local endpoint, or null when it could not be read.</value>
+            <remarks>
+            With PROXY protocol this is still the socket's own address (the proxy's connection to this server). The
+            address the original client connected to is <see cref="P:RedisResp.ProxyProtocolHeader.DestinationEndPoint"/>, which
+            is also what <see cref="P:RedisResp.ClientInfo.LocalEndPoint"/> reports.
+            </remarks>
+        </member>
+        <member name="P:RedisResp.ClientConnectedEventArgs.Client">
+            <summary>
+            Gets or sets the client: the same object <see cref="M:RedisResp.RespListener.RetrieveClientByGuid(System.Guid)"/> returns, so a host
+            can attach state to <see cref="P:RedisResp.ClientInfo.Metadata"/> at connect time without a lookup.
+            </summary>
+            <value>The connected client.</value>
+        </member>
+        <member name="P:RedisResp.ClientConnectedEventArgs.IsTls">
+            <summary>
+            Gets or sets whether the connection uses TLS.
+            </summary>
+            <value>True for a TLS connection.</value>
+        </member>
+        <member name="P:RedisResp.ClientConnectedEventArgs.TlsProtocol">
+            <summary>
+            Gets or sets the negotiated TLS protocol, or <see cref="F:System.Security.Authentication.SslProtocols.None"/> for a plain connection.
+            </summary>
+            <value>The negotiated protocol.</value>
+        </member>
+        <member name="P:RedisResp.ClientConnectedEventArgs.ClientCertificate">
+            <summary>
+            Gets or sets the certificate the client presented during the TLS handshake, or null when none was presented.
+            </summary>
+            <value>The client certificate, or null.</value>
+        </member>
         <member name="T:RedisResp.ClientDisconnectedEventArgs">
             <summary>
             Provides data for events raised when a client disconnects from the server.
@@ -66,6 +103,13 @@
             Gets or sets the remote endpoint information of the disconnected client.
             </summary>
             <value>The IP address and port of the client connection.</value>
+        </member>
+        <member name="P:RedisResp.ClientDisconnectedEventArgs.LocalEndPoint">
+            <summary>
+            Gets or sets the local endpoint of the socket the client was connected to, as in
+            <see cref="P:RedisResp.ClientConnectedEventArgs.LocalEndPoint"/>.
+            </summary>
+            <value>The socket's local endpoint, or null when it could not be read.</value>
         </member>
         <member name="P:RedisResp.ClientDisconnectedEventArgs.DisconnectedAt">
             <summary>
@@ -231,6 +275,115 @@
             Gets or sets the identifier of the client associated with the error.
             </summary>
             <value>The client GUID if the error is client-specific, or null for server-wide errors.</value>
+        </member>
+        <member name="T:RedisResp.OwnedRespRequest">
+            <summary>
+            A complete client request that the host owns, created by <see cref="M:RedisResp.RespRequest.Detach"/>: it stays valid after
+            its batch ends, so it can be queued, handed to a worker, or kept in a transaction or replication buffer.
+            </summary>
+            <remarks>
+            <para>
+            Storage: arguments shorter than 16 KiB, and the wire bytes when the view had them, are copied once into one
+            buffer rented from <see cref="P:System.Buffers.ArrayPool`1.Shared"/>, with an offsets table rented the same way. Arguments of
+            16 KiB and more keep the array they were received into, moved in without a copy. A host that detaches every
+            request therefore allocates no array per command for small arguments once the pool is warm.
+            </para>
+            <para>
+            Lifetime: call <see cref="M:RedisResp.OwnedRespRequest.Dispose"/> when done, which returns the rented buffers to the pool. Reading a disposed
+            request throws <see cref="T:System.InvalidOperationException"/>; spans and memory obtained before must not be used after
+            it, because the pool hands the buffer to someone else. A request that is never disposed is collected by the GC
+            and its buffers are lost to the pool, which is safe but wasteful.
+            </para>
+            <para>This type is not thread-safe: hand it from one thread to another, but do not read and dispose it at once.</para>
+            </remarks>
+        </member>
+        <member name="P:RedisResp.OwnedRespRequest.Count">
+            <summary>
+            Gets the number of arguments, the command first.
+            </summary>
+            <exception cref="T:System.InvalidOperationException">Thrown when the request was disposed.</exception>
+        </member>
+        <member name="P:RedisResp.OwnedRespRequest.Item(System.Int32)">
+            <summary>
+            Gets the bytes of one argument.
+            </summary>
+            <param name="index">The argument index, 0 for the command.</param>
+            <returns>The argument's bytes, valid until the request is disposed.</returns>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
+            <exception cref="T:System.InvalidOperationException">Thrown when the request was disposed.</exception>
+        </member>
+        <member name="P:RedisResp.OwnedRespRequest.Wire">
+            <summary>
+            Gets the request's original wire bytes, for proxies and replication logs that forward requests unchanged.
+            Equal to the view's <see cref="P:RedisResp.RespRequest.Wire"/>: empty when an argument received into its own array
+            split the wire bytes.
+            </summary>
+            <exception cref="T:System.InvalidOperationException">Thrown when the request was disposed.</exception>
+        </member>
+        <member name="P:RedisResp.OwnedRespRequest.Size">
+            <summary>
+            Gets the request's wire size in bytes.
+            </summary>
+            <exception cref="T:System.InvalidOperationException">Thrown when the request was disposed.</exception>
+        </member>
+        <member name="P:RedisResp.OwnedRespRequest.IsInline">
+            <summary>
+            Gets whether the request was an inline command.
+            </summary>
+            <exception cref="T:System.InvalidOperationException">Thrown when the request was disposed.</exception>
+        </member>
+        <member name="P:RedisResp.OwnedRespRequest.IsValid">
+            <summary>
+            Gets whether the request can still be read (it has not been disposed).
+            </summary>
+        </member>
+        <member name="M:RedisResp.OwnedRespRequest.#ctor(System.Byte[],System.Int32[],System.Byte[][],System.Int32,System.Int32,System.Int64,System.Boolean)">
+            <summary>
+            Initializes an owned request over buffers rented by <see cref="M:RedisResp.RespRequest.Detach"/>.
+            </summary>
+            <param name="data">The rented buffer: the wire bytes (when contiguous) and the copied arguments; or an empty array.</param>
+            <param name="table">The rented table: for each argument, its offset in <paramref name="data"/> (-1 for an
+            argument in <paramref name="owned"/>) and its length.</param>
+            <param name="owned">The rented array of arguments with their own array, or null when there are none.</param>
+            <param name="count">The argument count.</param>
+            <param name="wireLength">The length of the wire bytes at the start of <paramref name="data"/>, or -1.</param>
+            <param name="size">The wire size.</param>
+            <param name="isInline">Whether the request was an inline command.</param>
+        </member>
+        <member name="M:RedisResp.OwnedRespRequest.GetMemory(System.Int32)">
+            <summary>
+            Gets the bytes of one argument as memory.
+            </summary>
+            <param name="index">The argument index, 0 for the command.</param>
+            <returns>The argument's bytes, valid until the request is disposed.</returns>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
+            <exception cref="T:System.InvalidOperationException">Thrown when the request was disposed.</exception>
+        </member>
+        <member name="M:RedisResp.OwnedRespRequest.ToArray(System.Int32)">
+            <summary>
+            Copies one argument into a new array the caller owns.
+            </summary>
+            <param name="index">The argument index, 0 for the command.</param>
+            <returns>A copy of the argument's bytes.</returns>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
+            <exception cref="T:System.InvalidOperationException">Thrown when the request was disposed.</exception>
+        </member>
+        <member name="M:RedisResp.OwnedRespRequest.TryTakeOwned(System.Int32,System.Byte[]@)">
+            <summary>
+            Takes an argument that has its own array (16 KiB or more), without a copy. Succeeds once per argument; the
+            argument stays readable through this request.
+            </summary>
+            <param name="index">The argument index, 0 for the command.</param>
+            <param name="value">The argument's array, which the caller now owns; null when the call fails.</param>
+            <returns>True when the argument had its own array and was not taken before.</returns>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
+            <exception cref="T:System.InvalidOperationException">Thrown when the request was disposed.</exception>
+        </member>
+        <member name="M:RedisResp.OwnedRespRequest.Dispose">
+            <summary>
+            Returns the rented buffers to the pool. Later reads throw <see cref="T:System.InvalidOperationException"/>. Calling
+            it more than once has no further effect.
+            </summary>
         </member>
         <member name="T:RedisResp.PrefixedStream">
             <summary>
@@ -592,6 +745,71 @@
             Stream value type.
             </summary>
         </member>
+        <member name="T:RedisResp.RespBulkScope">
+            <summary>
+            A bulk string being written into a <see cref="T:RedisResp.RespReplyBuffer"/> whose length is not known up front, from
+            <see cref="M:RedisResp.RespReplyBuffer.BeginBulk"/>. Write the payload through this <see cref="T:System.Buffers.IBufferWriter`1"/>, then
+            dispose it to write the <c>$length\r\n</c> line in front of the payload and the <c>\r\n</c> after it.
+            </summary>
+            <remarks>
+            Each buffer reuses one scope instance, so after disposing it, do not use it until the next
+            <see cref="M:RedisResp.RespReplyBuffer.BeginBulk"/> returns it again.
+            </remarks>
+        </member>
+        <member name="P:RedisResp.RespBulkScope.Length">
+            <summary>
+            Gets the payload bytes written so far, or 0 when the scope is not open.
+            </summary>
+        </member>
+        <member name="M:RedisResp.RespBulkScope.#ctor(RedisResp.RespReplyBuffer)">
+            <summary>
+            Initializes the scope of a buffer.
+            </summary>
+            <param name="owner">The buffer.</param>
+        </member>
+        <member name="M:RedisResp.RespBulkScope.GetSpan(System.Int32)">
+            <summary>
+            Returns a span to write payload bytes into, at least <paramref name="sizeHint"/> bytes long (at least 256 bytes
+            when sizeHint is 0).
+            </summary>
+            <param name="sizeHint">The minimum length wanted.</param>
+            <returns>The writable span.</returns>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when sizeHint is negative.</exception>
+            <exception cref="T:System.ObjectDisposedException">Thrown when the scope is disposed.</exception>
+        </member>
+        <member name="M:RedisResp.RespBulkScope.GetMemory(System.Int32)">
+            <summary>
+            Returns memory to write payload bytes into, at least <paramref name="sizeHint"/> bytes long (at least 256
+            bytes when sizeHint is 0).
+            </summary>
+            <param name="sizeHint">The minimum length wanted.</param>
+            <returns>The writable memory.</returns>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when sizeHint is negative.</exception>
+            <exception cref="T:System.ObjectDisposedException">Thrown when the scope is disposed.</exception>
+        </member>
+        <member name="M:RedisResp.RespBulkScope.Advance(System.Int32)">
+            <summary>
+            Reports payload bytes written into the span or memory last returned.
+            </summary>
+            <param name="count">The bytes written.</param>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when count is negative or past the end of the buffer.</exception>
+            <exception cref="T:System.ObjectDisposedException">Thrown when the scope is disposed.</exception>
+        </member>
+        <member name="M:RedisResp.RespBulkScope.Dispose">
+            <summary>
+            Ends the bulk string: writes its length line and trailing CRLF. Calling it again does nothing.
+            </summary>
+        </member>
+        <member name="M:RedisResp.RespBulkScope.Activate">
+            <summary>
+            Marks the scope open.
+            </summary>
+        </member>
+        <member name="M:RedisResp.RespBulkScope.Deactivate">
+            <summary>
+            Marks the scope closed without writing anything, when the buffer is cleared or disposed.
+            </summary>
+        </member>
         <member name="T:RedisResp.RespConnectionHandler">
             <summary>
             The read loop of one client connection: receives bytes, parses them, raises the listener's events, and handles
@@ -847,6 +1065,29 @@
             Used for server-initiated push messages in RESP3.
             </summary>
         </member>
+        <member name="T:RedisResp.RespDoubleFormatter">
+            <summary>
+            Formats a double the way Redis 7.2 and later do in replies (<c>d2string</c> in <c>util.c</c>): <c>nan</c>,
+            <c>inf</c>, <c>-inf</c>, <c>0</c> and <c>-0</c> spelled out; integral values within half the range of a 64-bit
+            integer as integers; everything else with <c>fpconv_dtoa</c>, a Grisu2 shortest-digits conversion, and its
+            layout rules. The digits are those Grisu2 produces, which are the shortest round-trip digits except in rare
+            cases (for example 1e23 is <c>99999999999999990000000</c>), so the output matches Redis byte for byte.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespDoubleFormatter.MaxLength">
+            <summary>
+            The longest text <see cref="M:RedisResp.RespDoubleFormatter.Format(System.Double,System.Span{System.Byte})"/> writes is 24 bytes (<c>-2.2250738585072014e-308</c>); a destination
+            of this size always fits.
+            </summary>
+        </member>
+        <member name="M:RedisResp.RespDoubleFormatter.Format(System.Double,System.Span{System.Byte})">
+            <summary>
+            Writes the text of a double.
+            </summary>
+            <param name="value">The value.</param>
+            <param name="destination">Where to write; at least <see cref="F:RedisResp.RespDoubleFormatter.MaxLength"/> bytes.</param>
+            <returns>The bytes written.</returns>
+        </member>
         <member name="T:RedisResp.RespFrameParser">
             <summary>
             The incremental RESP parser behind <see cref="T:RedisResp.RespListener"/> and <see cref="T:RedisResp.RespRequestReader"/>.
@@ -861,8 +1102,13 @@
             as slices (<see cref="T:RedisResp.RespRequest"/>).
             </para>
             <para>
-            In copy-out mode (<see cref="T:RedisResp.RespRequestReader"/>) every argument gets its own array and the parser consumes
-            everything except a partly received line before returning, so the caller only keeps that line.
+            In copy-out mode (<see cref="M:RedisResp.RespRequestReader.TryRead(System.ReadOnlySpan{System.Byte},System.Collections.Generic.List{System.Byte[]}@,System.Int32@,RedisResp.RespProtocolErrorEnum@)"/>) every argument gets its own array and the parser
+            consumes everything except a partly received line before returning, so the caller only keeps that line.
+            </para>
+            <para>
+            In view-only mode (<see cref="M:RedisResp.RespRequestReader.TryParse(System.ReadOnlySpan{System.Byte},System.Int32@,RedisResp.RespProtocolErrorEnum@,System.Span{System.Range},System.Int32@)"/>)
+            no argument gets its own array, whatever its length: nothing is consumed until the request is complete, and every
+            argument is a slice of the window (or, for an inline argument with quotes, of the target's scratch buffer).
             </para>
             <para>The line, integer, and error rules are Redis 8.12.1's; see <see cref="T:RedisResp.RespWire"/>.</para>
             </remarks>
@@ -960,7 +1206,7 @@
             Gets the bytes of the current message taken so far, including those consumed and received directly.
             </summary>
         </member>
-        <member name="M:RedisResp.RespFrameParser.#ctor(RedisResp.RespListenerSettings,RedisResp.RespFramingEnum,System.Boolean,System.Guid,System.Boolean)">
+        <member name="M:RedisResp.RespFrameParser.#ctor(RedisResp.RespListenerSettings,RedisResp.RespFramingEnum,System.Boolean,System.Guid,System.Boolean,System.Boolean)">
             <summary>
             Initializes a new parser for one connection.
             </summary>
@@ -969,6 +1215,8 @@
             <param name="validateTerminator">Whether bulk terminators and header line ends must be CRLF.</param>
             <param name="client">The connection's GUID, passed to <see cref="P:RedisResp.RespListenerSettings.AuthenticationRequired"/>.</param>
             <param name="copyOut">Whether every argument gets its own array and the window is consumed on every call.</param>
+            <param name="viewOnly">Whether no argument gets its own array and nothing is consumed before a request is
+            complete. Only with <see cref="F:RedisResp.RespFramingEnum.Redis"/> and without copy-out.</param>
         </member>
         <member name="M:RedisResp.RespFrameParser.TryRead(System.ReadOnlySpan{System.Byte},System.Int32@)">
             <summary>
@@ -993,6 +1241,14 @@
             <param name="windowLength">The unconsumed bytes in the receive buffer.</param>
             <param name="kind">The error when the limit is exceeded.</param>
             <returns>True when a line is longer than <see cref="F:RedisResp.RespListener.InlineMaxBytes"/> without its end.</returns>
+        </member>
+        <member name="M:RedisResp.RespFrameParser.BytesNeeded(System.Int32)">
+            <summary>
+            Gets how many more bytes the request in progress needs at least, when a bulk header has been read and its
+            payload and CRLF are not all in the window yet (view-only mode); otherwise 0.
+            </summary>
+            <param name="windowLength">The length of the window passed to the last <see cref="M:RedisResp.RespFrameParser.TryRead(System.ReadOnlySpan{System.Byte},System.Int32@)"/>.</param>
+            <returns>The bytes needed, or 0 when not known.</returns>
         </member>
         <member name="M:RedisResp.RespFrameParser.Reset">
             <summary>
@@ -1099,6 +1355,11 @@
             <summary>
             Raised when an array (prefix: *) is received from a client.
             </summary>
+            <remarks>
+            The interface subscribes to the listener's matching event only while this event, ArrayHandler,
+            ArrayEventHandler, DataReceived, DataHandler, or DataEventHandler has a subscriber, so a host that reads
+            requests from <see cref="E:RedisResp.RespInterface.RequestReceived"/> alone does not pay for per-request copies.
+            </remarks>
         </member>
         <member name="E:RedisResp.RespInterface.NullReceived">
             <summary>
@@ -1109,6 +1370,11 @@
             <summary>
             Raised when any RESP data is received from a client, regardless of type.
             </summary>
+            <remarks>
+            The interface subscribes to the listener's matching event only while this event, ArrayHandler,
+            ArrayEventHandler, DataReceived, DataHandler, or DataEventHandler has a subscriber, so a host that reads
+            requests from <see cref="E:RedisResp.RespInterface.RequestReceived"/> alone does not pay for per-request copies.
+            </remarks>
         </member>
         <member name="E:RedisResp.RespInterface.ClientConnected">
             <summary>
@@ -1535,6 +1801,12 @@
             After calling this method, the instance cannot be reused.
             </remarks>
         </member>
+        <member name="M:RedisResp.RespInterface.UpdateDataSubscriptions">
+            <summary>
+            Subscribes to the listener's ArrayReceived and DataReceived only while something here would receive them, so
+            the listener builds per-request event arguments only when a host uses them. Called under the subscription lock.
+            </summary>
+        </member>
         <member name="M:RedisResp.RespInterface.OnSimpleStringReceived(System.Object,RedisResp.RespDataReceivedEventArgs)">
             <summary>
             Handles simple string received events from the underlying RespListener.
@@ -1912,8 +2184,9 @@
             </summary>
             <returns>An array of ClientInfo objects representing all connected clients.</returns>
             <remarks>
-            This method returns a snapshot of all connected clients at the time of the call.
-            The returned array is thread-safe and will not be modified by the server.
+            This method returns a snapshot of the connected clients, taken without a lock. It is weakly consistent: a
+            client connecting or disconnecting during the call may or may not be included. The returned array is not
+            modified by the server.
             </remarks>
         </member>
         <member name="M:RedisResp.RespListener.RetrieveClients(System.Func{RedisResp.ClientInfo,System.Boolean})">
@@ -1931,8 +2204,16 @@
             <param name="clientGuid">The GUID of the client to retrieve.</param>
             <returns>The ClientInfo object for the specified client, or null if not found.</returns>
             <remarks>
-            This method is thread-safe and returns null if the specified client is not connected.
+            This method is thread-safe, takes no lock, and returns null if the specified client is not connected.
             </remarks>
+        </member>
+        <member name="M:RedisResp.RespListener.TryRetrieveClient(System.Guid,RedisResp.ClientInfo@)">
+            <summary>
+            Gets information about a specific client by its GUID, without a lock.
+            </summary>
+            <param name="clientGuid">The GUID of the client to retrieve.</param>
+            <param name="client">The client when it is connected; otherwise null.</param>
+            <returns>True when the client is connected.</returns>
         </member>
         <member name="M:RedisResp.RespListener.DisconnectClientByGuid(System.Guid)">
             <summary>
@@ -2013,6 +2294,14 @@
             This method stops the server if it's running and disposes of the TCP listener.
             After calling this method, the instance cannot be reused.
             </remarks>
+        </member>
+        <member name="M:RedisResp.RespListener.RemoveClient(System.Guid,RedisResp.ClientInfo@)">
+            <summary>
+            Removes a client from the registry. The single gate for every removal path, so a client is counted out once.
+            </summary>
+            <param name="clientGuid">The client.</param>
+            <param name="client">The removed client, when this call removed it.</param>
+            <returns>True when this call removed the client.</returns>
         </member>
         <member name="M:RedisResp.RespListener.OnSimpleStringReceived(RedisResp.RespDataReceivedEventArgs)">
             <summary>
@@ -2321,7 +2610,7 @@
         </member>
         <member name="T:RedisResp.RespParseStatusEnum">
             <summary>
-            The result of one call to <see cref="M:RedisResp.RespRequestReader.TryRead(System.ReadOnlySpan{System.Byte},System.Collections.Generic.List{System.Byte[]}@,System.Int32@,RedisResp.RespProtocolErrorEnum@)"/>.
+            The result of one call to <see cref="M:RedisResp.RespRequestReader.TryRead(System.ReadOnlySpan{System.Byte},System.Collections.Generic.List{System.Byte[]}@,System.Int32@,RedisResp.RespProtocolErrorEnum@)"/> or <see cref="M:RedisResp.RespRequestReader.TryParse(System.ReadOnlySpan{System.Byte},System.Int32@,RedisResp.RespProtocolErrorEnum@,System.Span{System.Range},System.Int32@)"/>.
             </summary>
         </member>
         <member name="F:RedisResp.RespParseStatusEnum.Complete">
@@ -2337,6 +2626,14 @@
         <member name="F:RedisResp.RespParseStatusEnum.Error">
             <summary>
             The bytes are not a valid request. The connection should be answered with the error and closed.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespParseStatusEnum.NeedMoreRanges">
+            <summary>
+            The request is complete but has more arguments than the span of ranges passed to
+            <see cref="M:RedisResp.RespRequestReader.TryParse(System.ReadOnlySpan{System.Byte},System.Int32@,RedisResp.RespProtocolErrorEnum@,System.Span{System.Range},System.Int32@)"/>
+            holds. Nothing was consumed; the argument count out parameter is the number of ranges needed. Call again
+            with the same bytes and a span at least that long.
             </summary>
         </member>
         <member name="T:RedisResp.RespProtocolErrorEnum">
@@ -2474,6 +2771,20 @@
             a host whose stored value can be changed in place by another thread (<c>SETRANGE</c>, <c>APPEND</c>) passes a
             copy or holds its lock across the call, and a host that queues output instead of awaiting must copy.
             </para>
+            <para>
+            The buffer is an <see cref="T:System.Buffers.IBufferWriter`1"/>, so a serializer can write into it directly, and
+            <see cref="M:RedisResp.RespReplyBuffer.BeginBulk"/> opens a bulk string whose length is written when the scope is disposed, so a serializer
+            such as <c>Utf8JsonWriter</c> can write a bulk payload with no intermediate array. The bytes written are exposed
+            as <see cref="P:RedisResp.RespReplyBuffer.WrittenSpan"/> and <see cref="P:RedisResp.RespReplyBuffer.WrittenMemory"/>, and can be copied out or flushed synchronously.
+            </para>
+            <para>
+            The RESP3 writers (<see cref="M:RedisResp.RespReplyBuffer.AppendMapHeader(System.Int32)"/>, <see cref="M:RedisResp.RespReplyBuffer.AppendSetHeader(System.Int32)"/>, <see cref="M:RedisResp.RespReplyBuffer.AppendPushHeader(System.Int32)"/>,
+            <see cref="M:RedisResp.RespReplyBuffer.AppendAttributeHeader(System.Int32)"/>, <see cref="M:RedisResp.RespReplyBuffer.AppendDouble(System.Double)"/>, <see cref="M:RedisResp.RespReplyBuffer.AppendBoolean(System.Boolean)"/>,
+            <see cref="M:RedisResp.RespReplyBuffer.AppendNull"/>, <see cref="M:RedisResp.RespReplyBuffer.AppendNullArray"/>, <see cref="M:RedisResp.RespReplyBuffer.AppendBigNumber(System.ReadOnlySpan{System.Byte})"/>,
+            <see cref="M:RedisResp.RespReplyBuffer.AppendVerbatim(System.ReadOnlySpan{System.Byte},System.ReadOnlySpan{System.Byte})"/>) follow <see cref="P:RedisResp.RespReplyBuffer.Protocol"/>: with <see cref="F:RedisResp.RespVersionEnum.RESP2"/> they write
+            the RESP2 encoding Redis sends for the same reply. The other methods write the same bytes in both protocols.
+            </para>
+            <para>After warm-up, appending and flushing replies allocates nothing.</para>
             <para>Not thread-safe: use one per connection.</para>
             </remarks>
         </member>
@@ -2486,6 +2797,27 @@
         <member name="P:RedisResp.RespReplyBuffer.Length">
             <summary>
             Gets the number of bytes appended and not yet flushed.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyBuffer.Protocol">
+            <summary>
+            Gets or sets the protocol the logical writers encode for. <see cref="F:RedisResp.RespVersionEnum.RESP3"/> writes the RESP3
+            types. <see cref="F:RedisResp.RespVersionEnum.RESP2"/> (the default) writes the RESP2 equivalents Redis sends: a map as an
+            array of keys and values, a set or push as an array, a double or big number as a bulk string, a boolean as
+            the integer 1 or 0, null as <c>$-1</c>, a null aggregate as <c>*-1</c>, a verbatim string as a bulk string of
+            its value, and no attributes. Set it to the connection's protocol after <c>HELLO</c>.
+            </summary>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the value is not RESP2 or RESP3.</exception>
+        </member>
+        <member name="P:RedisResp.RespReplyBuffer.WrittenMemory">
+            <summary>
+            Gets the bytes appended and not yet flushed; while a bulk scope from <see cref="M:RedisResp.RespReplyBuffer.BeginBulk"/> is open, the
+            replies completed before it. Valid until the next call that appends, flushes, clears, or disposes.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyBuffer.WrittenSpan">
+            <summary>
+            Gets the bytes appended and not yet flushed, as <see cref="P:RedisResp.RespReplyBuffer.WrittenMemory"/> does.
             </summary>
         </member>
         <member name="M:RedisResp.RespReplyBuffer.#ctor(System.Int32)">
@@ -2503,6 +2835,13 @@
             <exception cref="T:System.ArgumentNullException">Thrown when value is null.</exception>
             <exception cref="T:System.ArgumentException">Thrown when value contains CR or LF.</exception>
         </member>
+        <member name="M:RedisResp.RespReplyBuffer.AppendSimpleString(System.ReadOnlySpan{System.Byte})">
+            <summary>
+            Appends a simple string reply from UTF-8 bytes: <c>+value\r\n</c>.
+            </summary>
+            <param name="value">The bytes; they must not contain CR or LF.</param>
+            <exception cref="T:System.ArgumentException">Thrown when value contains CR or LF.</exception>
+        </member>
         <member name="M:RedisResp.RespReplyBuffer.AppendError(System.String)">
             <summary>
             Appends an error reply: <c>-message\r\n</c>, encoded as UTF-8. The message is written as given, so include the
@@ -2510,6 +2849,14 @@
             </summary>
             <param name="message">The error text; it must not contain CR or LF.</param>
             <exception cref="T:System.ArgumentNullException">Thrown when message is null.</exception>
+            <exception cref="T:System.ArgumentException">Thrown when message contains CR or LF.</exception>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.AppendError(System.ReadOnlySpan{System.Byte})">
+            <summary>
+            Appends an error reply from UTF-8 bytes: <c>-message\r\n</c>. Include the error code, for example
+            <c>ERR unknown command</c>.
+            </summary>
+            <param name="message">The bytes; they must not contain CR or LF.</param>
             <exception cref="T:System.ArgumentException">Thrown when message contains CR or LF.</exception>
         </member>
         <member name="M:RedisResp.RespReplyBuffer.AppendInteger(System.Int64)">
@@ -2526,7 +2873,8 @@
         </member>
         <member name="M:RedisResp.RespReplyBuffer.AppendNullBulk">
             <summary>
-            Appends a null bulk string reply: <c>$-1\r\n</c>.
+            Appends a null bulk string reply: <c>$-1\r\n</c>, in both protocols. For the null reply of the connection's
+            protocol, use <see cref="M:RedisResp.RespReplyBuffer.AppendNull"/>.
             </summary>
         </member>
         <member name="M:RedisResp.RespReplyBuffer.AppendArrayHeader(System.Int32)">
@@ -2536,16 +2884,159 @@
             <param name="count">The number of elements, or -1.</param>
             <exception cref="T:System.ArgumentOutOfRangeException">Thrown when count is below -1.</exception>
         </member>
+        <member name="M:RedisResp.RespReplyBuffer.AppendMapHeader(System.Int32)">
+            <summary>
+            Appends a map header: RESP3 <c>%count\r\n</c>; RESP2 an array header of twice the count. Append each key,
+            then its value, after it.
+            </summary>
+            <param name="count">The number of key and value pairs.</param>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when count is negative.</exception>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.AppendSetHeader(System.Int32)">
+            <summary>
+            Appends a set header: RESP3 <c>~count\r\n</c>; RESP2 <c>*count\r\n</c>. Append the elements after it.
+            </summary>
+            <param name="count">The number of elements.</param>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when count is negative.</exception>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.AppendPushHeader(System.Int32)">
+            <summary>
+            Appends a push header: RESP3 <c>&gt;count\r\n</c>; RESP2 <c>*count\r\n</c>, as Redis sends pub/sub messages to
+            a RESP2 client. Append the elements after it.
+            </summary>
+            <param name="count">The number of elements.</param>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when count is negative.</exception>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.AppendAttributeHeader(System.Int32)">
+            <summary>
+            Appends an attribute header in RESP3: <c>|count\r\n</c>, to be followed by count key and value pairs and then
+            the reply they describe. RESP2 has no attributes: nothing is written, the method returns false, and the
+            caller must skip the pairs and write only the reply.
+            </summary>
+            <param name="count">The number of key and value pairs.</param>
+            <returns>True when the header was written (RESP3); false in RESP2.</returns>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when count is negative.</exception>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.AppendDouble(System.Double)">
+            <summary>
+            Appends a double reply: RESP3 <c>,text\r\n</c>; RESP2 a bulk string of the same text. The text is Redis's:
+            <c>inf</c>, <c>-inf</c>, <c>nan</c>, <c>0</c>, <c>-0</c>, integral values as integers, and otherwise the
+            digits of Redis's Grisu2 conversion with its layout (for example <c>1.5</c>, <c>0.000001</c>, <c>1e-7</c>,
+            <c>1.5e+300</c>).
+            </summary>
+            <param name="value">The value.</param>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.AppendBoolean(System.Boolean)">
+            <summary>
+            Appends a boolean reply: RESP3 <c>#t\r\n</c> or <c>#f\r\n</c>; RESP2 <c>:1\r\n</c> or <c>:0\r\n</c>.
+            </summary>
+            <param name="value">The value.</param>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.AppendNull">
+            <summary>
+            Appends a null reply: RESP3 <c>_\r\n</c>; RESP2 the null bulk string <c>$-1\r\n</c>.
+            </summary>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.AppendNullArray">
+            <summary>
+            Appends a null aggregate, as Redis does for a missing array (for example a <c>BLPOP</c> timeout): RESP3
+            <c>_\r\n</c>; RESP2 the null array <c>*-1\r\n</c>.
+            </summary>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.AppendBigNumber(System.ReadOnlySpan{System.Byte})">
+            <summary>
+            Appends a big number reply: RESP3 <c>(digits\r\n</c>; RESP2 a bulk string of the digits.
+            </summary>
+            <param name="digits">The number as ASCII text, for example <c>3492890328409238509324850943850943825024385</c>.</param>
+            <exception cref="T:System.ArgumentException">Thrown when digits is empty or contains CR or LF.</exception>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.AppendVerbatim(System.ReadOnlySpan{System.Byte},System.ReadOnlySpan{System.Byte})">
+            <summary>
+            Appends a verbatim string reply: RESP3 <c>=length\r\nfmt:value\r\n</c>, where length counts the format, the
+            colon, and the value; RESP2 a bulk string of the value only.
+            </summary>
+            <param name="format">The three-byte format, for example <c>txt</c> or <c>mkd</c>.</param>
+            <param name="value">The bytes.</param>
+            <exception cref="T:System.ArgumentException">Thrown when format is not three bytes or contains CR, LF, or a colon.</exception>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.BeginBulk">
+            <summary>
+            Opens a bulk string whose length is not known yet. Write the payload through the returned scope, which is an
+            <see cref="T:System.Buffers.IBufferWriter`1"/> (for example <c>new Utf8JsonWriter(scope)</c>), then dispose it: that writes
+            <c>$length\r\n</c> before the payload and <c>\r\n</c> after it. Until then, the buffer's own writers throw
+            <see cref="T:System.InvalidOperationException"/>; <see cref="M:RedisResp.RespReplyBuffer.Clear"/> abandons the bulk with everything else.
+            </summary>
+            <returns>The scope. The buffer reuses one instance, so do not keep it after disposing it.</returns>
+            <exception cref="T:System.ObjectDisposedException">Thrown when the buffer is disposed.</exception>
+            <exception cref="T:System.InvalidOperationException">Thrown when a bulk scope is already open.</exception>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.GetSpan(System.Int32)">
+            <summary>
+            Returns a span to write raw reply bytes into, at least <paramref name="sizeHint"/> bytes long (at least 256
+            bytes when sizeHint is 0). Report what was written with <see cref="M:RedisResp.RespReplyBuffer.Advance(System.Int32)"/>.
+            </summary>
+            <param name="sizeHint">The minimum length wanted.</param>
+            <returns>The writable span.</returns>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when sizeHint is negative.</exception>
+            <exception cref="T:System.InvalidOperationException">Thrown when a bulk scope is open.</exception>
+            <exception cref="T:System.ObjectDisposedException">Thrown when the buffer is disposed.</exception>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.GetMemory(System.Int32)">
+            <summary>
+            Returns memory to write raw reply bytes into, at least <paramref name="sizeHint"/> bytes long (at least 256
+            bytes when sizeHint is 0). Report what was written with <see cref="M:RedisResp.RespReplyBuffer.Advance(System.Int32)"/>.
+            </summary>
+            <param name="sizeHint">The minimum length wanted.</param>
+            <returns>The writable memory.</returns>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when sizeHint is negative.</exception>
+            <exception cref="T:System.InvalidOperationException">Thrown when a bulk scope is open.</exception>
+            <exception cref="T:System.ObjectDisposedException">Thrown when the buffer is disposed.</exception>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.Advance(System.Int32)">
+            <summary>
+            Reports bytes written into the span or memory from <see cref="M:RedisResp.RespReplyBuffer.GetSpan(System.Int32)"/> or <see cref="M:RedisResp.RespReplyBuffer.GetMemory(System.Int32)"/>.
+            </summary>
+            <param name="count">The bytes written.</param>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when count is negative or past the end of the buffer.</exception>
+            <exception cref="T:System.InvalidOperationException">Thrown when a bulk scope is open.</exception>
+            <exception cref="T:System.ObjectDisposedException">Thrown when the buffer is disposed.</exception>
+        </member>
         <member name="M:RedisResp.RespReplyBuffer.AppendRaw(System.ReadOnlySpan{System.Byte})">
             <summary>
-            Appends bytes as they are, for replies the other methods do not cover (RESP3 types, pre-encoded replies).
+            Appends bytes as they are, for replies the other methods do not cover (pre-encoded replies).
             </summary>
             <param name="bytes">The bytes.</param>
         </member>
+        <member name="M:RedisResp.RespReplyBuffer.CopyTo(System.Span{System.Byte})">
+            <summary>
+            Copies the bytes appended and not yet flushed (<see cref="P:RedisResp.RespReplyBuffer.WrittenSpan"/>) to a caller's buffer. The reply
+            buffer is not cleared.
+            </summary>
+            <param name="destination">The destination; at least <see cref="P:RedisResp.RespReplyBuffer.Length"/> bytes.</param>
+            <exception cref="T:System.ArgumentException">Thrown when destination is too short.</exception>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.TryCopyTo(System.Span{System.Byte})">
+            <summary>
+            Copies the bytes appended and not yet flushed (<see cref="P:RedisResp.RespReplyBuffer.WrittenSpan"/>) to a caller's buffer when it is long
+            enough. The reply buffer is not cleared.
+            </summary>
+            <param name="destination">The destination.</param>
+            <returns>True when the bytes were copied; false when destination is too short.</returns>
+        </member>
         <member name="M:RedisResp.RespReplyBuffer.Clear">
             <summary>
-            Discards the bytes appended and not yet flushed.
+            Discards the bytes appended and not yet flushed, and an open bulk scope.
             </summary>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.Flush(System.IO.Stream)">
+            <summary>
+            Writes the bytes appended to the stream in one synchronous write, then clears the buffer. A buffer that grew
+            above 64 KiB is returned to the pool.
+            </summary>
+            <param name="stream">The stream.</param>
+            <exception cref="T:System.ArgumentNullException">Thrown when stream is null.</exception>
+            <exception cref="T:System.InvalidOperationException">Thrown when a bulk scope is open.</exception>
+            <exception cref="T:System.ObjectDisposedException">Thrown when the buffer is disposed.</exception>
         </member>
         <member name="M:RedisResp.RespReplyBuffer.FlushAsync(System.IO.Stream,System.Threading.CancellationToken)">
             <summary>
@@ -2573,6 +3064,600 @@
             Returns the buffer to the pool. The instance cannot be used afterwards.
             </summary>
         </member>
+        <member name="M:RedisResp.RespReplyBuffer.BulkGetSpan(System.Int32)">
+            <summary>
+            Returns a span for the open bulk scope.
+            </summary>
+            <param name="sizeHint">The minimum length wanted.</param>
+            <returns>The writable span.</returns>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.BulkGetMemory(System.Int32)">
+            <summary>
+            Returns memory for the open bulk scope.
+            </summary>
+            <param name="sizeHint">The minimum length wanted.</param>
+            <returns>The writable memory.</returns>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.BulkAdvance(System.Int32)">
+            <summary>
+            Reports bytes written through the open bulk scope.
+            </summary>
+            <param name="count">The bytes written.</param>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.BulkLength">
+            <summary>
+            Gets the payload bytes written through the open bulk scope.
+            </summary>
+            <returns>The payload length.</returns>
+        </member>
+        <member name="M:RedisResp.RespReplyBuffer.EndBulk">
+            <summary>
+            Closes the open bulk scope: writes the length line in front of the payload, moving the payload back when the
+            line is shorter than the room reserved for it, and the CRLF after it.
+            </summary>
+        </member>
+        <member name="T:RedisResp.RespReplyErrorEnum">
+            <summary>
+            Why <see cref="T:RedisResp.RespReplyReader"/> rejected a reply.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.None">
+            <summary>
+            No error.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.InvalidPrefix">
+            <summary>
+            A value starts with a byte that is not a RESP2 or RESP3 type prefix.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.InvalidLine">
+            <summary>
+            A line has a CR not followed by LF, or an LF without a CR.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.LineTooLong">
+            <summary>
+            A line is longer than <see cref="P:RedisResp.RespReplyReader.MaxLineLength"/>.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.InvalidLength">
+            <summary>
+            A length or count is not an integer, or is negative where it cannot be (only <c>$-1</c> and <c>*-1</c> are
+            valid negative lengths).
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.InvalidInteger">
+            <summary>
+            An integer reply (<c>:</c>) is not a valid 64-bit integer.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.InvalidDouble">
+            <summary>
+            A double reply (<c>,</c>) is not a number, <c>inf</c>, <c>-inf</c>, or <c>nan</c>.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.InvalidBoolean">
+            <summary>
+            A boolean reply (<c>#</c>) is not <c>t</c> or <c>f</c>.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.InvalidNull">
+            <summary>
+            A RESP3 null (<c>_</c>) has content.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.InvalidBigNumber">
+            <summary>
+            A big number reply (<c>(</c>) is not an optional sign followed by digits.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.InvalidVerbatim">
+            <summary>
+            A verbatim string (<c>=</c>) is shorter than four bytes or its fourth byte is not a colon.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.MissingTerminator">
+            <summary>
+            A bulk string, blob error, verbatim string, or chunk is not followed by CRLF.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.InvalidStream">
+            <summary>
+            A streamed value is malformed: a <c>;</c> chunk outside a streamed string, something else inside one, a
+            <c>.</c> end outside a streamed aggregate, a streamed map with an odd number of elements, or an attribute
+            with no value after it.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.DepthExceeded">
+            <summary>
+            Aggregates are nested deeper than <see cref="P:RedisResp.RespReplyReader.MaxDepth"/>.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.TooManyElements">
+            <summary>
+            An aggregate has more elements than <see cref="P:RedisResp.RespReplyReader.MaxElements"/>.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyErrorEnum.BulkTooLarge">
+            <summary>
+            A bulk string, blob error, verbatim string, or streamed string is longer than
+            <see cref="P:RedisResp.RespReplyReader.MaxBulkLength"/>.
+            </summary>
+        </member>
+        <member name="T:RedisResp.RespReplyFrame">
+            <summary>
+            An aggregate or streamed string <see cref="T:RedisResp.RespReplyReader"/> is filling.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyFrame.Token">
+            <summary>
+            The index of the aggregate's or string's token.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyFrame.Remaining">
+            <summary>
+            The elements still expected (twice the pairs of a map or attribute); unused when streamed.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyFrame.Elements">
+            <summary>
+            The elements, or chunks, read so far.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyFrame.Bytes">
+            <summary>
+            The bytes of a streamed string's chunks so far.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyFrame.Streamed">
+            <summary>
+            Whether the aggregate is streamed and ends with <c>.</c>.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyFrame.StreamedString">
+            <summary>
+            Whether the frame is a streamed string, made of <c>;</c> chunks.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyFrame.Pairs">
+            <summary>
+            Whether the aggregate's elements are key and value pairs (map, attribute).
+            </summary>
+        </member>
+        <member name="T:RedisResp.RespReplyInput">
+            <summary>
+            The bytes <see cref="T:RedisResp.RespReplyReader"/> reads: one span, or a sequence of segments read through a cached current
+            segment. Every access is within <see cref="F:RedisResp.RespReplyInput.Length"/>; callers check bounds first.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyInput.Length">
+            <summary>
+            The number of bytes.
+            </summary>
+        </member>
+        <member name="M:RedisResp.RespReplyInput.#ctor(System.ReadOnlySpan{System.Byte})">
+            <summary>
+            Reads a span.
+            </summary>
+            <param name="span">The bytes.</param>
+        </member>
+        <member name="M:RedisResp.RespReplyInput.#ctor(System.Buffers.ReadOnlySequence{System.Byte})">
+            <summary>
+            Reads a sequence; at most the first <see cref="F:System.Int32.MaxValue"/> bytes.
+            </summary>
+            <param name="sequence">The bytes.</param>
+        </member>
+        <member name="M:RedisResp.RespReplyInput.At(System.Int32)">
+            <summary>
+            Returns the byte at an index below <see cref="F:RedisResp.RespReplyInput.Length"/>.
+            </summary>
+            <param name="index">The index.</param>
+            <returns>The byte.</returns>
+        </member>
+        <member name="M:RedisResp.RespReplyInput.IndexOfLineBreak(System.Int32,System.Int32)">
+            <summary>
+            Finds the first CR or LF in a range within <see cref="F:RedisResp.RespReplyInput.Length"/>.
+            </summary>
+            <param name="start">The first index searched.</param>
+            <param name="count">The bytes searched.</param>
+            <returns>The index, or -1.</returns>
+        </member>
+        <member name="M:RedisResp.RespReplyInput.Slice(System.Int32,System.Int32,System.Byte[]@)">
+            <summary>
+            Returns a range within <see cref="F:RedisResp.RespReplyInput.Length"/> as one span: a slice of the input when it is contiguous, otherwise
+            a copy in the scratch array, which grows as needed.
+            </summary>
+            <param name="start">The first index.</param>
+            <param name="length">The length.</param>
+            <param name="scratch">The reader's scratch array.</param>
+            <returns>The bytes.</returns>
+        </member>
+        <member name="M:RedisResp.RespReplyInput.CopyTo(System.Int32,System.Span{System.Byte})">
+            <summary>
+            Copies a range within <see cref="F:RedisResp.RespReplyInput.Length"/>.
+            </summary>
+            <param name="start">The first index.</param>
+            <param name="destination">The destination; its length is the number of bytes copied.</param>
+        </member>
+        <member name="T:RedisResp.RespReplyReader">
+            <summary>
+            Reads RESP2 and RESP3 replies incrementally from caller-owned bytes, for hosts that talk to a Redis-compatible
+            server as a client: proxies, replication and migration tools, health checkers, test harnesses, and benchmarks.
+            </summary>
+            <remarks>
+            <para>
+            <see cref="M:RedisResp.RespReplyReader.TryRead(System.ReadOnlySpan{System.Byte},System.Int32@)"/> reads one whole reply from the start of the buffer and returns
+            <see cref="F:RedisResp.RespReplyStatusEnum.Complete"/> with <c>consumed</c> covering exactly that reply, so the bytes can be
+            forwarded unchanged; <see cref="F:RedisResp.RespReplyStatusEnum.Incomplete"/> when more bytes are needed (consumed is 0); or
+            <see cref="F:RedisResp.RespReplyStatusEnum.Error"/>, with <see cref="P:RedisResp.RespReplyReader.Error"/> saying why. It never throws on malformed input
+            and never reads past the buffer.
+            </para>
+            <para>
+            After <see cref="F:RedisResp.RespReplyStatusEnum.Incomplete"/>, call again with the same bytes followed by more: the reader
+            resumes where it stopped instead of reading the reply again from the start. To pass different bytes, call
+            <see cref="M:RedisResp.RespReplyReader.Reset"/> first.
+            </para>
+            <para>
+            Two outputs: <see cref="P:RedisResp.RespReplyReader.Tokens"/>, one <see cref="T:RedisResp.RespReplyToken"/> per element with its type, depth, and the
+            offsets of its frame and value in the buffer (no allocation after warm-up); and, from the overloads with a
+            <see cref="T:RedisResp.RespReplyValue"/>, a tree with the values copied out.
+            </para>
+            <para>
+            Every RESP2 and RESP3 type is read: simple string, error, integer, bulk string and null bulk string, array and
+            null array, map, set, push, attribute, double, boolean, big number, verbatim string, blob error, RESP3 null, and
+            the streamed forms (<c>$?</c> with <c>;</c> chunks; <c>*?</c>, <c>%?</c>, <c>~?</c>, <c>&gt;?</c>, <c>|?</c> ended
+            by <c>.</c>). A push reply (<c>&gt;</c>) is flagged by <see cref="P:RedisResp.RespReplyReader.IsPush"/>, so a client can route out-of-band
+            messages. Attributes are part of the reply they come before.
+            </para>
+            <para>
+            Limits (<see cref="P:RedisResp.RespReplyReader.MaxDepth"/>, <see cref="P:RedisResp.RespReplyReader.MaxElements"/>, <see cref="P:RedisResp.RespReplyReader.MaxBulkLength"/>,
+            <see cref="P:RedisResp.RespReplyReader.MaxLineLength"/>) protect a client reading an untrusted server; each has its own error.
+            </para>
+            <para>Not thread-safe: use one per connection.</para>
+            </remarks>
+        </member>
+        <member name="F:RedisResp.RespReplyReader.DefaultMaxDepth">
+            <summary>
+            The default <see cref="P:RedisResp.RespReplyReader.MaxDepth"/>: 128.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyReader.MaxDepthLimit">
+            <summary>
+            The largest <see cref="P:RedisResp.RespReplyReader.MaxDepth"/> allowed: 1024.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyReader.DefaultMaxElements">
+            <summary>
+            The default <see cref="P:RedisResp.RespReplyReader.MaxElements"/>: <see cref="F:System.Int32.MaxValue"/>.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyReader.DefaultMaxBulkLength">
+            <summary>
+            The default <see cref="P:RedisResp.RespReplyReader.MaxBulkLength"/>: 512 MiB, Redis's <c>proto-max-bulk-len</c>.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyReader.DefaultMaxLineLength">
+            <summary>
+            The default <see cref="P:RedisResp.RespReplyReader.MaxLineLength"/>: 64 KiB.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyReader.MaxDepth">
+            <summary>
+            Gets or sets the deepest nesting of aggregates allowed: 1 allows an array of scalars, 2 an array of arrays,
+            and 0 no aggregates. Default <see cref="F:RedisResp.RespReplyReader.DefaultMaxDepth"/>; at most <see cref="F:RedisResp.RespReplyReader.MaxDepthLimit"/>.
+            </summary>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the value is negative or above <see cref="F:RedisResp.RespReplyReader.MaxDepthLimit"/>.</exception>
+        </member>
+        <member name="P:RedisResp.RespReplyReader.MaxElements">
+            <summary>
+            Gets or sets the most elements one aggregate may have (a map of n pairs has 2n), and the most chunks of a
+            streamed string. Default <see cref="F:RedisResp.RespReplyReader.DefaultMaxElements"/>.
+            </summary>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the value is negative.</exception>
+        </member>
+        <member name="P:RedisResp.RespReplyReader.MaxBulkLength">
+            <summary>
+            Gets or sets the longest bulk string, blob error, verbatim string, or streamed string allowed, in bytes.
+            Default <see cref="F:RedisResp.RespReplyReader.DefaultMaxBulkLength"/>.
+            </summary>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the value is negative.</exception>
+        </member>
+        <member name="P:RedisResp.RespReplyReader.MaxLineLength">
+            <summary>
+            Gets or sets the longest line allowed (the text of a simple string, error, double or big number, or a length
+            line), in bytes without the prefix and CRLF. Default <see cref="F:RedisResp.RespReplyReader.DefaultMaxLineLength"/>.
+            </summary>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the value is below 32.</exception>
+        </member>
+        <member name="P:RedisResp.RespReplyReader.Tokens">
+            <summary>
+            Gets the tokens of the reply the last call completed, in wire order. After
+            <see cref="F:RedisResp.RespReplyStatusEnum.Incomplete"/>, the tokens read so far. Valid until the next call.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyReader.ReplyIndex">
+            <summary>
+            Gets the index in <see cref="P:RedisResp.RespReplyReader.Tokens"/> of the reply's own value (after any attributes), or -1 when no reply
+            is complete.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyReader.ReplyType">
+            <summary>
+            Gets the type of the reply the last call completed (after any attributes). Meaningful only when
+            <see cref="P:RedisResp.RespReplyReader.ReplyIndex"/> is not -1.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyReader.IsPush">
+            <summary>
+            Gets whether the reply the last call completed is a push (<c>&gt;</c>): an out-of-band message such as a
+            pub/sub message or a client-side caching invalidation, not the answer to a command.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyReader.HasAttributes">
+            <summary>
+            Gets whether the reply the last call completed has attributes, at any depth.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyReader.Error">
+            <summary>
+            Gets why the last call returned <see cref="F:RedisResp.RespReplyStatusEnum.Error"/>; otherwise
+            <see cref="F:RedisResp.RespReplyErrorEnum.None"/>.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyReader.ErrorOffset">
+            <summary>
+            Gets the offset in the buffer where the last error was found, or -1.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyReader.InReply">
+            <summary>
+            Gets whether a reply is partly read: the last call returned <see cref="F:RedisResp.RespReplyStatusEnum.Incomplete"/>.
+            </summary>
+        </member>
+        <member name="M:RedisResp.RespReplyReader.#ctor">
+            <summary>
+            Initializes a reader with the default limits.
+            </summary>
+        </member>
+        <member name="M:RedisResp.RespReplyReader.TryRead(System.ReadOnlySpan{System.Byte},System.Int32@)">
+            <summary>
+            Reads one reply from the start of the buffer, into <see cref="P:RedisResp.RespReplyReader.Tokens"/>.
+            </summary>
+            <param name="buffer">Received bytes not yet consumed.</param>
+            <param name="consumed">The length of the reply when the result is <see cref="F:RedisResp.RespReplyStatusEnum.Complete"/>;
+            otherwise 0.</param>
+            <returns>The status.</returns>
+        </member>
+        <member name="M:RedisResp.RespReplyReader.TryRead(System.Buffers.ReadOnlySequence{System.Byte},System.Int32@)">
+            <summary>
+            Reads one reply from the start of the sequence, into <see cref="P:RedisResp.RespReplyReader.Tokens"/>. Token offsets are from the start of
+            the sequence (use <c>buffer.Slice(offset, length)</c>). Replies are limited to 2 GiB.
+            </summary>
+            <param name="buffer">Received bytes not yet consumed.</param>
+            <param name="consumed">The length of the reply when the result is <see cref="F:RedisResp.RespReplyStatusEnum.Complete"/>;
+            otherwise 0.</param>
+            <returns>The status.</returns>
+        </member>
+        <member name="M:RedisResp.RespReplyReader.TryRead(System.ReadOnlySpan{System.Byte},RedisResp.RespReplyValue@,System.Int32@)">
+            <summary>
+            Reads one reply from the start of the buffer, and returns it as a tree when it is complete.
+            </summary>
+            <param name="buffer">Received bytes not yet consumed.</param>
+            <param name="value">The reply when the result is <see cref="F:RedisResp.RespReplyStatusEnum.Complete"/>; otherwise null.</param>
+            <param name="consumed">The length of the reply when the result is <see cref="F:RedisResp.RespReplyStatusEnum.Complete"/>;
+            otherwise 0.</param>
+            <returns>The status.</returns>
+        </member>
+        <member name="M:RedisResp.RespReplyReader.TryRead(System.Buffers.ReadOnlySequence{System.Byte},RedisResp.RespReplyValue@,System.Int32@)">
+            <summary>
+            Reads one reply from the start of the sequence, and returns it as a tree when it is complete.
+            </summary>
+            <param name="buffer">Received bytes not yet consumed.</param>
+            <param name="value">The reply when the result is <see cref="F:RedisResp.RespReplyStatusEnum.Complete"/>; otherwise null.</param>
+            <param name="consumed">The length of the reply when the result is <see cref="F:RedisResp.RespReplyStatusEnum.Complete"/>;
+            otherwise 0.</param>
+            <returns>The status.</returns>
+        </member>
+        <member name="M:RedisResp.RespReplyReader.Reset">
+            <summary>
+            Drops a partly read reply and the last error, so the next call starts a new reply.
+            </summary>
+        </member>
+        <member name="T:RedisResp.RespReplyStatusEnum">
+            <summary>
+            The result of one call to <see cref="M:RedisResp.RespReplyReader.TryRead(System.ReadOnlySpan{System.Byte},System.Int32@)"/>.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyStatusEnum.Complete">
+            <summary>
+            One whole reply was read; <c>consumed</c> covers it.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyStatusEnum.Incomplete">
+            <summary>
+            The bytes are a valid start of a reply, and more are needed.
+            </summary>
+        </member>
+        <member name="F:RedisResp.RespReplyStatusEnum.Error">
+            <summary>
+            The bytes are not a valid reply, or break a limit; <see cref="P:RedisResp.RespReplyReader.Error"/> says which. The
+            connection cannot be read further.
+            </summary>
+        </member>
+        <member name="T:RedisResp.RespReplyToken">
+            <summary>
+            One element of a reply read by <see cref="T:RedisResp.RespReplyReader"/>, in wire order: its type, nesting depth, where its
+            frame and value are in the buffer passed to <c>TryRead</c>, and its count or integer value. Offsets are from the
+            start of that buffer.
+            </summary>
+            <remarks>
+            <para>
+            An aggregate's elements follow it, one depth deeper; a map's and an attribute's alternate key and value. An
+            attribute (<see cref="F:RedisResp.RespDataType.Attribute"/>) comes before the value it describes, at the same depth, and is
+            not counted as an element of its parent.
+            </para>
+            <para>
+            A streamed string (<c>$?</c>) is a <see cref="F:RedisResp.RespDataType.BulkString"/> with <see cref="P:RedisResp.RespReplyToken.IsStreamed"/> set and
+            <see cref="P:RedisResp.RespReplyToken.Count"/> chunks; its chunks follow it, one depth deeper, as tokens with <see cref="P:RedisResp.RespReplyToken.IsChunk"/> set. A
+            streamed aggregate (<c>*?</c>, <c>%?</c>, <c>~?</c>, <c>&gt;?</c>, <c>|?</c>) has <see cref="P:RedisResp.RespReplyToken.IsStreamed"/> set and
+            the count of elements (or pairs) it turned out to have.
+            </para>
+            </remarks>
+        </member>
+        <member name="P:RedisResp.RespReplyToken.Type">
+            <summary>
+            Gets the type. <c>$-1</c> is a null <see cref="F:RedisResp.RespDataType.BulkString"/>, <c>*-1</c> a null
+            <see cref="F:RedisResp.RespDataType.Array"/>, and RESP3 <c>_</c> is <see cref="F:RedisResp.RespDataType.Null"/>.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyToken.Prefix">
+            <summary>
+            Gets the type prefix byte, for example <c>$</c> or <c>%</c>.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyToken.Depth">
+            <summary>
+            Gets the nesting depth: 0 for the reply itself (and attributes before it), 1 for its elements, and so on.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyToken.FrameOffset">
+            <summary>
+            Gets the offset of the element's first byte (its prefix).
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyToken.FrameLength">
+            <summary>
+            Gets the length of the whole element on the wire, including an aggregate's elements and a streamed value's
+            chunks and end marker, so <c>buffer.Slice(FrameOffset, FrameLength)</c> can be forwarded unchanged.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyToken.ValueOffset">
+            <summary>
+            Gets the offset of the value: the text of a simple string, error, integer, double, boolean, or big number; the
+            payload of a bulk string, blob error, or chunk; the text after <c>fmt:</c> of a verbatim string (the
+            three-byte format is at <c>ValueOffset - 4</c>). For tokens without a value (aggregates, nulls, streamed
+            strings) it is the end of the header line, with <see cref="P:RedisResp.RespReplyToken.ValueLength"/> 0.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyToken.ValueLength">
+            <summary>
+            Gets the length of the value. For a streamed string, the total length of its chunks.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyToken.Count">
+            <summary>
+            Gets, for an aggregate, its count as on the wire (pairs for a map or attribute) or, when streamed, the count it
+            turned out to have; for a streamed string, its number of chunks; -1 for a null aggregate; otherwise 0.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyToken.Integer">
+            <summary>
+            Gets the value of an integer reply, or 1 or 0 for a boolean; otherwise 0.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyToken.IsNull">
+            <summary>
+            Gets whether the element is a null: <c>$-1</c>, <c>*-1</c>, or <c>_</c>.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyToken.IsStreamed">
+            <summary>
+            Gets whether the element is a streamed string or aggregate (<c>$?</c>, <c>*?</c> and so on).
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyToken.IsChunk">
+            <summary>
+            Gets whether the token is a chunk of a streamed string (<c>;length</c>).
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyToken.IsAggregate">
+            <summary>
+            Gets whether the element is an aggregate: an array, map, set, attribute, or push.
+            </summary>
+        </member>
+        <member name="M:RedisResp.RespReplyToken.ToString">
+            <summary>
+            Returns a short description of the token, for logs and tests.
+            </summary>
+            <returns>The description.</returns>
+        </member>
+        <member name="T:RedisResp.RespReplyValue">
+            <summary>
+            A reply read by <see cref="T:RedisResp.RespReplyReader"/> as a tree, for tools and tests. Values are copied out of the input,
+            so the tree stays valid after the buffer is reused.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyValue.Type">
+            <summary>
+            Gets the type. <c>$-1</c> is a null <see cref="F:RedisResp.RespDataType.BulkString"/>, <c>*-1</c> a null
+            <see cref="F:RedisResp.RespDataType.Array"/>, and RESP3 <c>_</c> is <see cref="F:RedisResp.RespDataType.Null"/>.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyValue.IsNull">
+            <summary>
+            Gets whether the value is a null: <c>$-1</c>, <c>*-1</c>, or <c>_</c>.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyValue.IsStreamed">
+            <summary>
+            Gets whether the value was streamed (<c>$?</c>, <c>*?</c> and so on). A streamed string's chunks are joined.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyValue.Bytes">
+            <summary>
+            Gets the bytes of a simple string, error, bulk string, blob error, or big number; the value of a verbatim
+            string (without <c>fmt:</c>); the text of a double or integer. Null for aggregates, booleans, and nulls.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyValue.Format">
+            <summary>
+            Gets the three-character format of a verbatim string, for example <c>txt</c>; otherwise null.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyValue.Integer">
+            <summary>
+            Gets the value of an integer reply, or 1 or 0 for a boolean; otherwise 0.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyValue.Double">
+            <summary>
+            Gets the value of a double reply; otherwise 0.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyValue.Boolean">
+            <summary>
+            Gets the value of a boolean reply; otherwise false.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyValue.Elements">
+            <summary>
+            Gets the elements of an array, set, push, map, or attribute (a map's and an attribute's keys and values
+            alternate); null for other types and for a null array.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyValue.Attributes">
+            <summary>
+            Gets the attribute (<c>|</c>) sent before this value, as a value of type <see cref="F:RedisResp.RespDataType.Attribute"/>,
+            or null. Several attributes before one value are merged.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespReplyValue.Text">
+            <summary>
+            Gets <see cref="P:RedisResp.RespReplyValue.Bytes"/> decoded as UTF-8, or null.
+            </summary>
+        </member>
+        <member name="M:RedisResp.RespReplyValue.#ctor">
+            <summary>
+            Initializes an empty value; the reader fills it.
+            </summary>
+        </member>
+        <member name="M:RedisResp.RespReplyValue.ToString">
+            <summary>
+            Returns a compact description of the value, for logs and tests: for example <c>%{"a":1}</c>.
+            </summary>
+            <returns>The description.</returns>
+        </member>
         <member name="T:RedisResp.RespRequest">
             <summary>
             A client request (an array of bulk strings or an inline command) as a view over the connection's receive
@@ -2584,7 +3669,8 @@
             <see cref="E:RedisResp.RespListener.RequestsParsed"/> event of the same batch has been raised and its handlers have
             returned. After that the listener reuses the receive buffer and this instance. Reading an invalidated request
             throws <see cref="T:System.InvalidOperationException"/>; a reference kept until the instance is reused for a later
-            request sees that request instead. To keep an argument, call <see cref="M:RedisResp.RespRequest.ToArray(System.Int32)"/> or <see cref="M:RedisResp.RespRequest.TryTakeOwned(System.Int32,System.Byte[]@)"/>.
+            request sees that request instead. To keep an argument, call <see cref="M:RedisResp.RespRequest.ToArray(System.Int32)"/> or <see cref="M:RedisResp.RespRequest.TryTakeOwned(System.Int32,System.Byte[]@)"/>;
+            to keep the whole request, call <see cref="M:RedisResp.RespRequest.Detach"/>.
             </para>
             <para>
             Bulk strings of 16 KiB and more are received into their own array, which <see cref="M:RedisResp.RespRequest.TryTakeOwned(System.Int32,System.Byte[]@)"/> hands
@@ -2670,6 +3756,37 @@
             <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
             <exception cref="T:System.InvalidOperationException">Thrown when the request is no longer valid.</exception>
         </member>
+        <member name="M:RedisResp.RespRequest.Detach">
+            <summary>
+            Copies the request into an <see cref="T:RedisResp.OwnedRespRequest"/> that stays valid after the batch ends, until it is
+            disposed.
+            </summary>
+            <remarks>
+            <para>
+            Arguments of 16 KiB and more, which already have their own array, are moved into the owned request without a
+            copy: <see cref="M:RedisResp.RespRequest.TryTakeOwned(System.Int32,System.Byte[]@)"/> fails for them afterwards. Everything else is copied once into a single
+            buffer rented from <see cref="P:System.Buffers.ArrayPool`1.Shared"/>. When <see cref="P:RedisResp.RespRequest.Wire"/> is available, that buffer holds
+            the wire bytes and the arguments are slices of them, so the wire costs no second copy.
+            </para>
+            <para>
+            An argument the host already took with <see cref="M:RedisResp.RespRequest.TryTakeOwned(System.Int32,System.Byte[]@)"/> is copied into its own array instead.
+            Dispose the owned request to return its buffers to the pool.
+            </para>
+            </remarks>
+            <returns>The owned request.</returns>
+            <exception cref="T:System.InvalidOperationException">Thrown when the request is no longer valid.</exception>
+        </member>
+        <member name="M:RedisResp.RespRequest.TryDetach(System.Int32,RedisResp.OwnedRespRequest@)">
+            <summary>
+            Detaches the request as <see cref="M:RedisResp.RespRequest.Detach"/> does, unless its wire size is above a limit, so a host can
+            refuse to hold oversized requests.
+            </summary>
+            <param name="maxBytes">The largest <see cref="P:RedisResp.RespRequest.Size"/> to detach, in bytes.</param>
+            <param name="owned">The owned request; null when the request is larger than <paramref name="maxBytes"/>.</param>
+            <returns>True when the request was detached.</returns>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when maxBytes is negative.</exception>
+            <exception cref="T:System.InvalidOperationException">Thrown when the request is no longer valid.</exception>
+        </member>
         <member name="P:RedisResp.RespRequest.ArgumentCount">
             <summary>
             Gets the argument count without the validity check, for the parser.
@@ -2721,12 +3838,14 @@
             </summary>
             <param name="b">The byte.</param>
         </member>
-        <member name="M:RedisResp.RespRequest.AddScratch(System.Int32,System.Int32)">
+        <member name="M:RedisResp.RespRequest.AddScratch(System.Int32,System.Int32,System.Int32,System.Int32)">
             <summary>
             Adds an argument held in the scratch buffer.
             </summary>
             <param name="start">The start in the scratch buffer.</param>
             <param name="length">The length.</param>
+            <param name="rawStart">The offset of the argument as written (quotes and escapes) from the window start.</param>
+            <param name="rawLength">The length of the argument as written.</param>
         </member>
         <member name="M:RedisResp.RespRequest.Resolve(System.Int32,System.ReadOnlySpan{System.Byte})">
             <summary>
@@ -2766,6 +3885,28 @@
             </summary>
             <param name="index">The argument index.</param>
             <returns>True for an owned argument.</returns>
+        </member>
+        <member name="M:RedisResp.RespRequest.IsScratch(System.Int32)">
+            <summary>
+            Gets whether an argument was unescaped into the scratch buffer (an inline argument with quotes).
+            </summary>
+            <param name="index">The argument index.</param>
+            <returns>True for a scratch argument.</returns>
+        </member>
+        <member name="M:RedisResp.RespRequest.WindowRange(System.Int32)">
+            <summary>
+            Gets where an argument is in the parse window: its bytes for a window slice, or the argument as written
+            (quotes and escapes included) for a scratch argument. Not meaningful for an owned argument.
+            </summary>
+            <param name="index">The argument index.</param>
+            <returns>The range in the window.</returns>
+        </member>
+        <member name="M:RedisResp.RespRequest.ScratchSpan(System.Int32)">
+            <summary>
+            Gets a scratch argument's unescaped bytes.
+            </summary>
+            <param name="index">The argument index.</param>
+            <returns>The bytes.</returns>
         </member>
         <member name="M:RedisResp.RespRequest.PeekOwned(System.Int32)">
             <summary>
@@ -2819,6 +3960,12 @@
             Every call consumes all the bytes the reader keeps (copied into an argument, or a complete header line); only a
             partly received line is left for the caller to pass again with the bytes that follow.
             </para>
+            <para>
+            <see cref="M:RedisResp.RespRequestReader.TryParse(System.ReadOnlySpan{System.Byte},System.Int32@,RedisResp.RespProtocolErrorEnum@,System.Span{System.Range},System.Int32@)"/> is the
+            non-copying alternative for proxies, gateways, and inspectors: it copies nothing and allocates nothing, consumes
+            nothing until a request is complete, and returns the request's original bytes and the location of each argument
+            in them. It keeps its own state, separate from <see cref="M:RedisResp.RespRequestReader.TryRead(System.ReadOnlySpan{System.Byte},System.Collections.Generic.List{System.Byte[]}@,System.Int32@,RedisResp.RespProtocolErrorEnum@)"/>'s; use one or the other on a stream.
+            </para>
             <para>This type is not thread-safe: use one per connection.</para>
             </remarks>
         </member>
@@ -2829,13 +3976,13 @@
         </member>
         <member name="P:RedisResp.RespRequestReader.RequestBytes">
             <summary>
-            Gets the wire size in bytes of the request the last <see cref="M:RedisResp.RespRequestReader.TryRead(System.ReadOnlySpan{System.Byte},System.Collections.Generic.List{System.Byte[]}@,System.Int32@,RedisResp.RespProtocolErrorEnum@)"/> completed, including the bytes
-            taken by earlier calls and through <see cref="M:RedisResp.RespRequestReader.AdvanceBulk(System.Int32)"/>.
+            Gets the wire size in bytes of the request the last <see cref="M:RedisResp.RespRequestReader.TryRead(System.ReadOnlySpan{System.Byte},System.Collections.Generic.List{System.Byte[]}@,System.Int32@,RedisResp.RespProtocolErrorEnum@)"/> or <c>TryParse</c> completed,
+            including the bytes taken by earlier calls and through <see cref="M:RedisResp.RespRequestReader.AdvanceBulk(System.Int32)"/>.
             </summary>
         </member>
         <member name="P:RedisResp.RespRequestReader.IsInline">
             <summary>
-            Gets whether the request the last <see cref="M:RedisResp.RespRequestReader.TryRead(System.ReadOnlySpan{System.Byte},System.Collections.Generic.List{System.Byte[]}@,System.Int32@,RedisResp.RespProtocolErrorEnum@)"/> completed was an inline command.
+            Gets whether the request the last <see cref="M:RedisResp.RespRequestReader.TryRead(System.ReadOnlySpan{System.Byte},System.Collections.Generic.List{System.Byte[]}@,System.Int32@,RedisResp.RespProtocolErrorEnum@)"/> or <c>TryParse</c> completed was an inline command.
             </summary>
         </member>
         <member name="P:RedisResp.RespRequestReader.HasPendingBulk">
@@ -2853,6 +4000,19 @@
             <summary>
             Gets whether <see cref="P:RedisResp.RespRequestReader.PendingBulk"/> is part of the argument's final array, which is handed out as is when
             the request completes. Always true while <see cref="P:RedisResp.RespRequestReader.HasPendingBulk"/> is true.
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespRequestReader.BytesNeeded">
+            <summary>
+            Gets, after <c>TryParse</c> returned <see cref="F:RedisResp.RespParseStatusEnum.Incomplete"/>, how many more bytes the
+            request needs at least, when a bulk header has been read and its payload is not all there: a proxy can size
+            its next read with it. 0 when not known (more bytes are still needed).
+            </summary>
+        </member>
+        <member name="P:RedisResp.RespRequestReader.HasUnescapedArguments">
+            <summary>
+            Gets whether the request the last <c>TryParse</c> completed has an inline argument written with quotes or
+            escapes, whose bytes differ from its range: read it with <see cref="M:RedisResp.RespRequestReader.TryGetUnescaped(System.Int32,System.ReadOnlySpan{System.Byte}@)"/>.
             </summary>
         </member>
         <member name="P:RedisResp.RespRequestReader.ErrorMessage">
@@ -2883,6 +4043,82 @@
             <param name="error">The protocol error when the result is <see cref="F:RedisResp.RespParseStatusEnum.Error"/>;
             otherwise <see cref="F:RedisResp.RespProtocolErrorEnum.None"/>.</param>
             <returns>The status. After an error, call <see cref="M:RedisResp.RespRequestReader.Reset"/> before using the reader again.</returns>
+        </member>
+        <member name="M:RedisResp.RespRequestReader.TryParse(System.ReadOnlySpan{System.Byte},System.Int32@,RedisResp.RespProtocolErrorEnum@,System.Span{System.Range},System.Int32@)">
+            <summary>
+            Parses one request from the start of caller-owned bytes without copying or allocating: on
+            <see cref="F:RedisResp.RespParseStatusEnum.Complete"/>, <c>buffer[..consumed]</c> is the request's original bytes, ready to
+            forward unchanged, and each range locates one argument in it.
+            </summary>
+            <remarks>
+            <para>
+            Framing, limits, and errors are the listener's (<see cref="F:RedisResp.RespFramingEnum.Redis"/>): inline commands, the
+            bulk and argument count limits and the unauthenticated limits of the settings, the 64 KiB line limit, and the
+            <c>POST</c> and <c>Host:</c> guard. The line limit is checked on each call that returns
+            <see cref="F:RedisResp.RespParseStatusEnum.Incomplete"/>, against the bytes passed, as the listener checks it after each
+            read.
+            </para>
+            <para>
+            On <see cref="F:RedisResp.RespParseStatusEnum.Incomplete"/> nothing is consumed: call again with the same bytes followed
+            by more. The reader resumes where it stopped, so a request is never scanned twice; <see cref="P:RedisResp.RespRequestReader.BytesNeeded"/>
+            tells how many more bytes a bulk string needs. To start over with other bytes, call <see cref="M:RedisResp.RespRequestReader.Reset"/>.
+            </para>
+            <para>
+            A request Redis ignores (<c>*0</c>, <c>*-1</c>, a blank inline line) completes with no arguments: skip its
+            bytes. An inline argument written with quotes or escapes has a range covering it as written; its bytes are
+            read with <see cref="M:RedisResp.RespRequestReader.TryGetUnescaped(System.Int32,System.ReadOnlySpan{System.Byte}@)"/> (see <see cref="P:RedisResp.RespRequestReader.HasUnescapedArguments"/>). Every other range is the
+            argument's exact bytes.
+            </para>
+            </remarks>
+            <param name="buffer">Received bytes not yet consumed, starting at a request.</param>
+            <param name="consumed">The request's length when the result is <see cref="F:RedisResp.RespParseStatusEnum.Complete"/>;
+            otherwise 0.</param>
+            <param name="error">The protocol error when the result is <see cref="F:RedisResp.RespParseStatusEnum.Error"/>; otherwise
+            <see cref="F:RedisResp.RespProtocolErrorEnum.None"/>.</param>
+            <param name="argumentRanges">Where the argument ranges are written, command first.</param>
+            <param name="argumentCount">The number of arguments when the result is <see cref="F:RedisResp.RespParseStatusEnum.Complete"/>,
+            or the number of ranges needed when it is <see cref="F:RedisResp.RespParseStatusEnum.NeedMoreRanges"/>; otherwise 0.</param>
+            <returns>The status. After <see cref="F:RedisResp.RespParseStatusEnum.Error"/>, call <see cref="M:RedisResp.RespRequestReader.Reset"/> before using the
+            reader again.</returns>
+            <exception cref="T:System.ArgumentException">Thrown when a request is in progress and the buffer is shorter than the
+            one passed before (the bytes were not passed again).</exception>
+        </member>
+        <member name="M:RedisResp.RespRequestReader.TryParse(System.Buffers.ReadOnlySequence{System.Byte},System.Int32@,RedisResp.RespProtocolErrorEnum@,System.Span{System.Range},System.Int32@)">
+            <summary>
+            Parses one request from the start of a byte sequence, for <c>System.IO.Pipelines</c> hosts, with the same
+            results as <see cref="M:RedisResp.RespRequestReader.TryParse(System.ReadOnlySpan{System.Byte},System.Int32@,RedisResp.RespProtocolErrorEnum@,System.Span{System.Range},System.Int32@)"/>:
+            on <see cref="F:RedisResp.RespParseStatusEnum.Complete"/>, <c>buffer.Slice(0, consumed)</c> is the request's original
+            bytes and each range locates one argument in it (use <c>buffer.Slice(range.Start.Value, length)</c>).
+            </summary>
+            <remarks>
+            A request inside the first segment is parsed in place. A request that crosses segments is parsed from a copy
+            of its bytes in a buffer the reader keeps and reuses (rented from <see cref="P:System.Buffers.ArrayPool`1.Shared"/>), grown
+            geometrically, so no allocation is made once it is large enough; the ranges still refer to
+            <paramref name="buffer"/>.
+            </remarks>
+            <param name="buffer">Received bytes not yet consumed, starting at a request.</param>
+            <param name="consumed">The request's length when the result is <see cref="F:RedisResp.RespParseStatusEnum.Complete"/>;
+            otherwise 0.</param>
+            <param name="error">The protocol error when the result is <see cref="F:RedisResp.RespParseStatusEnum.Error"/>; otherwise
+            <see cref="F:RedisResp.RespProtocolErrorEnum.None"/>.</param>
+            <param name="argumentRanges">Where the argument ranges are written, command first.</param>
+            <param name="argumentCount">The number of arguments when the result is <see cref="F:RedisResp.RespParseStatusEnum.Complete"/>,
+            or the number of ranges needed when it is <see cref="F:RedisResp.RespParseStatusEnum.NeedMoreRanges"/>; otherwise 0.</param>
+            <returns>The status. After <see cref="F:RedisResp.RespParseStatusEnum.Error"/>, call <see cref="M:RedisResp.RespRequestReader.Reset"/> before using the
+            reader again.</returns>
+            <exception cref="T:System.ArgumentException">Thrown when a request is in progress and the buffer is shorter than the
+            one passed before (the bytes were not passed again).</exception>
+        </member>
+        <member name="M:RedisResp.RespRequestReader.TryGetUnescaped(System.Int32,System.ReadOnlySpan{System.Byte}@)">
+            <summary>
+            Gets the bytes of an inline argument written with quotes or escapes, in the request the last <c>TryParse</c>
+            completed. Its range covers the argument as written; these are its bytes, as Redis unescapes them.
+            </summary>
+            <param name="index">The argument index, 0 for the command.</param>
+            <param name="value">The unescaped bytes, valid until the next call to the reader; empty when the call fails.</param>
+            <returns>True when the argument was unescaped; false when its range is its exact bytes.</returns>
+            <exception cref="T:System.ArgumentOutOfRangeException">Thrown when the index is out of range.</exception>
+            <exception cref="T:System.InvalidOperationException">Thrown when the last <c>TryParse</c> did not complete a request.</exception>
         </member>
         <member name="M:RedisResp.RespRequestReader.AdvanceBulk(System.Int32)">
             <summary>

@@ -28,7 +28,6 @@ namespace Redish.Server.Handlers
 
         private readonly LoggingModule _Logging;
         private readonly StorageBase _Storage;
-        private readonly string _Header = "[RedishServer] "; // matches the server so log output is unchanged
 
         #endregion
 
@@ -150,7 +149,6 @@ namespace Redish.Server.Handlers
             }
 
             string keys = string.Join(" ", commandArgs.Skip(1));
-            _Logging.Debug(_Header + $"executed: MGET {keys} -> {values.Count} values");
             return response.ToString();
         }
 
@@ -188,7 +186,6 @@ namespace Redish.Server.Handlers
 
             // Format response based on RESP version
             string response = RespFormatter.FormatDouble(newValue, respVersion);
-            _Logging.Debug(_Header + $"executed: INCRBYFLOAT {key} {increment} -> {newValue} (RESP{(int)respVersion})");
             return response;
         }
 
@@ -208,7 +205,6 @@ namespace Redish.Server.Handlers
             string value = Get(key);
             int length = value?.Length ?? 0;
 
-            _Logging.Debug(_Header + $"executed: STRLEN {key} -> {length}");
             return $":{length}\r\n";
         }
 
@@ -233,7 +229,6 @@ namespace Redish.Server.Handlers
             string value = Get(key) ?? "";
             string result = GetRange(value, start, end);
 
-            _Logging.Debug(_Header + $"executed: GETRANGE {key} {start} {end} -> \"{result}\"");
             return $"${result.Length}\r\n{result}\r\n";
         }
 
@@ -255,7 +250,6 @@ namespace Redish.Server.Handlers
                 Set(key, value);
             }
 
-            _Logging.Debug(_Header + $"executed: MSET -> {pairCount} key-value pairs set");
             return "+OK\r\n";
         }
 
@@ -278,7 +272,6 @@ namespace Redish.Server.Handlers
                     try
                     {
                         long result = stringValue.Increment();
-                        _Logging.Debug(_Header + $"executed: INCR {key} -> {result}");
                         return $":{result}\r\n";
                     }
                     catch
@@ -294,7 +287,6 @@ namespace Redish.Server.Handlers
             else
             {
                 Set(key, "1");
-                _Logging.Debug(_Header + $"executed: INCR {key} -> 1 (new key)");
                 return ":1\r\n";
             }
         }
@@ -321,7 +313,6 @@ namespace Redish.Server.Handlers
                     try
                     {
                         long result = stringValue.IncrementBy(increment);
-                        _Logging.Debug(_Header + $"executed: INCRBY {key} {increment} -> {result}");
                         return $":{result}\r\n";
                     }
                     catch
@@ -337,7 +328,6 @@ namespace Redish.Server.Handlers
             else
             {
                 Set(key, increment.ToString());
-                _Logging.Debug(_Header + $"executed: INCRBY {key} {increment} -> {increment} (new key)");
                 return $":{increment}\r\n";
             }
         }
@@ -361,7 +351,6 @@ namespace Redish.Server.Handlers
                     try
                     {
                         long result = stringValue.Decrement();
-                        _Logging.Debug(_Header + $"executed: DECR {key} -> {result}");
                         return $":{result}\r\n";
                     }
                     catch
@@ -377,7 +366,6 @@ namespace Redish.Server.Handlers
             else
             {
                 Set(key, "-1");
-                _Logging.Debug(_Header + $"executed: DECR {key} -> -1 (new key)");
                 return ":-1\r\n";
             }
         }

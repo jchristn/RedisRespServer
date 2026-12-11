@@ -45,7 +45,7 @@
         public bool EnableColors { get; set; } = true;
 
         /// <summary>
-        /// Minimum severity.
+        /// Minimum severity of syslog and console messages: 0 Debug, 1 Info (the default), 2 Warn, 3 Error, 4 Alert, 5 Critical, 6 Emergency.
         /// </summary>
         public int MinimumSeverity
         {
@@ -60,7 +60,7 @@
             }
         }
 
-        private int _MinimumSeverity = 0;
+        private int _MinimumSeverity = 1;
         private List<SyslogServer> _Servers = new List<SyslogServer>
         {
             new SyslogServer("127.0.0.1", 514)
