@@ -112,7 +112,7 @@ export default function KeyDetail({ keyName, keyType, onClose, onDelete, onRefre
 
   const viewer = (text) => (
     <div className="string-value">
-      <pre className="code-block" dir="ltr">{text}</pre>
+      <pre className="code-block" dir="ltr">{typeof text === 'string' ? text : JSON.stringify(text, null, 2)}</pre>
       <button className="btn btn-secondary btn-sm mt-2" onClick={() => setEditMode(true)} data-tip={t('keyDetail.editTooltip')}>
         {t('common.edit')}
       </button>

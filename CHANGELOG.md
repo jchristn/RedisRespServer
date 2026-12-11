@@ -10,6 +10,12 @@ RedisRespServer 0.6.1 (documentation only; no API or behavior change)
   workload at 0.06x to 0.45x of a non-persistent Redis, bound by its per-batch commit.
 - README links the comparison. The package carries the updated README.
 
+Dashboard (`jchristn77/redish-ui:v0.6.0`, rebuilt)
+- Keys: switching from one key to another no longer fails with React error #31. The detail panel kept the previous
+  key's value for one render and showed it with the new key's viewer (for example a sorted set's `{member, score}`
+  list in the string viewer). The panel now starts fresh for each key and type, and the string viewer shows any
+  non-string value as JSON.
+
 ---
 
 RedisRespServer 0.6.0 and Redish.Server v0.6.0 (images `jchristn77/redish:v0.6.0` and `jchristn77/redish-ui:v0.6.0`)

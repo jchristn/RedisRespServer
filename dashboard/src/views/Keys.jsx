@@ -262,7 +262,9 @@ export default function Keys() {
 
         {selectedKey && (
           <div className="key-detail-panel">
+            {/* Keyed by name and type: a new key starts with fresh state instead of rendering the previous key's value. */}
             <KeyDetail
+              key={`${selectedKey}\u0000${keyTypes[selectedKey] ?? ''}`}
               keyName={selectedKey}
               keyType={keyTypes[selectedKey]}
               onClose={() => setSelectedKey(null)}
