@@ -1,6 +1,6 @@
 @echo off
 rem
-rem redis-benchmark against a Redish server (REDIS_PERFORMANCE_COMPARISON.md section 5): runs redis-benchmark's default
+rem redis-benchmark against a Redish server (docs/REDIS_PERFORMANCE_COMPARISON.md section 5): runs redis-benchmark's default
 rem tests and fails when any request errors or a default test is missing from the output. With --compare it runs the
 rem same tests against a reference Redis and prints Redish's throughput as a fraction of Redis's.
 rem The same checks as tests\RedisBenchmark.sh (a port of PepperX's); see that file for the details.

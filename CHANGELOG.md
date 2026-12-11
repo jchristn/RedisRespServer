@@ -2,6 +2,16 @@
 
 Notes from current version:
 
+RedisRespServer 0.6.1 (documentation only; no API or behavior change)
+
+- `REDIS_PERFORMANCE_COMPARISON.md` moved to `docs/`, with Round 2: Redish v0.6.0 against v0.5.0 and Redis 8.12.1. In
+  RAM mode Redish v0.6.0 runs at 1.17x to 2.24x of Redis's throughput on all 12 workloads; storing values as bytes took
+  the 64 KiB `SET` from 0.83x to 2.24x (p99.9 12.0 to 6.2 ms, CPU per operation down 45%). SQLite mode completes every
+  workload at 0.06x to 0.45x of a non-persistent Redis, bound by its per-batch commit.
+- README links the comparison. The package carries the updated README.
+
+---
+
 RedisRespServer 0.6.0 and Redish.Server v0.6.0 (images `jchristn77/redish:v0.6.0` and `jchristn77/redish-ui:v0.6.0`)
 
 Library: bytes first. Breaking changes, with migration below.
@@ -98,7 +108,7 @@ Redish.Server
   buffer, RAM storage has no global lock, and command lookup and key locks allocate less.
 - `CLIENT LIST` and `CLIENT INFO` report `laddr`; `CLIENT KILL` accepts `LADDR`. Client addresses come from the
   connect event instead of listener lookups.
-- See `REDIS_PERFORMANCE_COMPARISON.md` for measurements against Redis 8.12.1.
+- See `docs/REDIS_PERFORMANCE_COMPARISON.md` for measurements against Redis 8.12.1.
 
 Dashboard
 - Version 0.5.0, no functional change.

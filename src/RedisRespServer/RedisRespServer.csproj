@@ -9,7 +9,7 @@
 
 	<PropertyGroup>
 		<Title>Redis RESP Server</Title>
-		<Version>0.6.0</Version>
+		<Version>0.6.1</Version>
 		<ApplicationIcon>logo.ico</ApplicationIcon>
 		<GenerateDocumentationFile>True</GenerateDocumentationFile>
 		<DocumentationFile>RedisRespServer.xml</DocumentationFile>
@@ -23,7 +23,7 @@
 		<RepositoryUrl>https://github.com/jchristn/RedisRespServer</RepositoryUrl>
 		<RepositoryType>git</RepositoryType>
 		<PackageTags>redis resp resp3 server protocol key value store ram caching cache tls proxy-protocol opentelemetry telemetry metrics tracing</PackageTags>
-		<PackageReleaseNotes>0.6.0, bytes first (breaking): RespRequest.TakeArgument replaces TryTakeOwned; OwnedBulkThreshold setting; DecodeValues defaults to false; RespReplyBuffer.AppendBulk holds large arrays by reference (WriteBulkAsync removed); RespInterface handlers are Actions. See CHANGELOG.md for migration.</PackageReleaseNotes>
+		<PackageReleaseNotes>0.6.1: documentation only (performance comparison in docs/, README link). 0.6.0, bytes first (breaking): RespRequest.TakeArgument replaces TryTakeOwned; OwnedBulkThreshold setting; DecodeValues defaults to false; RespReplyBuffer.AppendBulk holds large arrays by reference (WriteBulkAsync removed); RespInterface handlers are Actions. See CHANGELOG.md for migration.</PackageReleaseNotes>
 		<PackageLicenseFile>LICENSE.md</PackageLicenseFile>
 		<IncludeSymbols>True</IncludeSymbols>
 		<SymbolPackageFormat>snupkg</SymbolPackageFormat>

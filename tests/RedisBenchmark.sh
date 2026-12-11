@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# redis-benchmark against a Redish server (REDIS_PERFORMANCE_COMPARISON.md section 5): runs redis-benchmark's default
+# redis-benchmark against a Redish server (docs/REDIS_PERFORMANCE_COMPARISON.md section 5): runs redis-benchmark's default
 # tests and fails when any request errors or a default test is missing from the output. With --compare it runs the
 # same tests against a reference Redis and prints Redish's throughput as a fraction of Redis's. A port of PepperX's
 # tests/RedisBenchmark.sh; the PepperX-only Appendix B targets and --enforce are left out (Redish has no such targets).

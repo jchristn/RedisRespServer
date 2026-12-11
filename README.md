@@ -41,6 +41,8 @@ on it.
 
 This library and the Redish.Server project specifically have been tested with [redis-cli](https://redis.io/docs/latest/develop/tools/cli/), [redis-benchmark](https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/benchmarks/) (including `PING_INLINE`), [StackExchange.Redis](https://github.com/StackExchange/StackExchange.Redis), [Redis Insight](https://redis.io/insight/), `telnet`, and `nc`.  The request framing is checked byte for byte against Redis 8.12.1 in the test suite.  Please file an issue if you encounter any incompatibilities.
 
+Performance against Redis 8.12.1 (Redish v0.6.0 in RAM mode: 1.17x to 2.24x of Redis's throughput on every workload measured) is documented in [docs/REDIS_PERFORMANCE_COMPARISON.md](docs/REDIS_PERFORMANCE_COMPARISON.md).
+
 ## Quick Start
 
 ### 1. Using Redish.Server (Pre-built Redis Server)

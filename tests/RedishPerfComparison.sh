@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Redish against Redis 8.12.1 with PepperX's Test.Performance harness (REDIS_PERFORMANCE_COMPARISON.md section 9).
+# Redish against Redis 8.12.1 with PepperX's Test.Performance harness (docs/REDIS_PERFORMANCE_COMPARISON.md section 9).
 # The same layout as PepperX's bench/run.sh s1: every server and the harness in containers on one Docker bridge
 # network, Redis on cpus 0-3, Redish on 4-7, the harness on 8 and up; 50 connections, 5 s warm-up, 15 s measured,
 # scale 0.1. Each run starts from an empty server (FLUSHALL on these dedicated instances only); the median of the runs

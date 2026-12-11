@@ -1,17 +1,23 @@
 # Redish vs Redis: Performance and Capability Comparison
 
-**Status:** First round, 2026-12-10. Redish was measured in both storage modes (`Ram` and `Sqlite`) against Redis
-8.12.1 with the methodology of PepperX's `REDIS_PERFORMANCE_COMPARISON.md` (its round R1, scenario S1): PepperX's own
-`Test.Performance` harness, unmodified, in the same container and cpuset layout, plus PepperX's `redis-benchmark`
-script ported to this repository. [Results](#results) holds the numbers, [Analysis](#analysis) explains them, and
-[Plan to improve Redish performance](#plan-to-improve-redish-performance) turns them into work items.
+**Status:** Round 2, 2026-12-11: Redish v0.6.0 (values as bytes, RedisRespServer 0.6.0) against Redis 8.12.1, compared
+with Round 1.5 (v0.5.0) in [Round 2 results](#round-2-results-redish-v060-against-v050). Round 1 (v0.2.1, 2026-12-10)
+follows unchanged below as the record of where Redish started. Every round uses the methodology of PepperX's
+`REDIS_PERFORMANCE_COMPARISON.md` (its round R1, scenario S1): PepperX's own `Test.Performance` harness, unmodified, in
+the same container and cpuset layout. [Plan to improve Redish performance](#plan-to-improve-redish-performance) marks
+which items have shipped.
 
-**Headline:** as built and configured today, Redish does **1% to 19% of Redis's throughput** in RAM mode at about
-**10x the CPU per operation**, and **Sqlite mode deadlocks** as soon as two connections send `SET` at the same
-time (A1). The largest cause is one: every command sends a Debug syslog datagram, because `Program.cs` never applies
-`Logging.MinimumSeverity` (A2). With that one-line fix and Server GC, the same build does **332k `GET`/`SET` per
-second (about 2x Redis's 143k to 209k on this host), 1.74M pipelined (0.9x to 1.3x), and 64 KiB `SET` at 0.65x**
-(R4). The remaining gaps are values held as strings, global locks, and SQLite's commit path.
+**Headline (v0.6.0):** in RAM mode Redish now **outperforms Redis on every workload measured**, from **1.17x**
+(pipelined) and **1.5x to 1.9x** (small values) to **1.9x to 2.2x** on 64 KiB to 1 MiB values, at about **2.3x Redis's
+CPU per operation** (Redis runs one thread here; Redish uses its 4 cores). Storing values as bytes took the 64 KiB
+`SET` from 0.83x to **2.24x** of Redis, with p99.9 from 12.0 to 6.2 ms. SQLite mode completes every workload (the
+v0.2.1 deadlock is fixed) at **0.06x to 0.45x** of a non-persistent Redis, because each batch commits before its
+replies; group commit (P7) is the next item.
+
+**Round 1 headline (v0.2.1):** as built and configured on 2026-12-10, Redish did **1% to 19% of Redis's throughput**
+in RAM mode at about **10x the CPU per operation**, and **Sqlite mode deadlocked** as soon as two connections sent
+`SET` at the same time (A1). The largest cause was one: every command sent a Debug syslog datagram, because
+`Program.cs` never applied `Logging.MinimumSeverity` (A2).
 
 **Versions under test:** Redish.Server 0.2.1 at commit `b361133`, built in Release from a clean `git archive` of that
 commit (not the working tree, which another change was editing), and Redis 8.12.1, the version
@@ -30,7 +36,7 @@ commit (not the working tree, which another change was editing), and Redis 8.12.
 7. [Test dimensions and sweeps](#7-test-dimensions-and-sweeps)
 8. [Correctness gates](#8-correctness-gates)
 9. [Procedure (how to reproduce)](#9-procedure-how-to-reproduce)
-10. [Results](#results)
+10. [Round 1 results](#round-1-results-v021)
 11. [Analysis](#analysis)
 12. [Plan to improve Redish performance](#plan-to-improve-redish-performance)
 
@@ -276,7 +282,73 @@ including `ZPOPMIN`, and fails on Redish because of it (redis-benchmark stops at
 
 ---
 
-## Results
+## Round 2 results: Redish v0.6.0 against v0.5.0
+
+Same harness, layout, workloads, and settings as Round 1 (section 4); `tests/RedishPerfComparison.sh build` from a
+clean export of each commit. Redis 8.12.1 (`io-threads 1`, no persistence) is re-measured in every window, and the
+ratio is against the Redis run of the same window.
+
+| | Round 1.5 | Round 2 |
+|---|---|---|
+| Redish | v0.5.0, commit `bc59b86` (RedisRespServer 0.5.0) | v0.6.0, commit `c01e73c` (RedisRespServer 0.6.0 package) |
+| What changed | Logging settings applied (default Info), SQLite `SET` deadlock fixed, Server GC, zero-copy request view, replies encoded into the pooled buffer, lock-free RAM storage and client registry, fewer per-command allocations | Values stored as `byte[]` end to end; `SET` keeps the array the library received (`TakeArgument`); `GET` of a value of 64 KiB or more is written from the stored array with no copy (`AppendBulk` by reference); numbers parsed from bytes; handlers write straight into the reply buffer |
+| Run | 2026-12-10/11; RAM complete; SQLite stopped after 8 of 12 workloads | 2026-12-11; RAM and SQLite complete |
+
+No run had an error, and `incr-hot-key`'s counter check passed in every run. Medians of 3 runs.
+
+### RAM mode
+
+| Workload | Redis ops/s | Redish v0.6.0 ops/s | v0.6.0 / Redis | v0.5.0 / Redis | Redish p99.9 ms (v0.5.0 → v0.6.0) | Redish CPU s/Mop (v0.5.0 → v0.6.0) | Redish memory MiB (v0.5.0 → v0.6.0) |
+|---|---:|---:|---:|---:|---|---|---|
+| get-set-small | 236,826 | 362,357 | 1.53x | 1.56x | 1.15 → 1.25 | 10 → 10.1 | 163 → 106 |
+| pipeline-16 | 2,293,505 | 2,675,294 | 1.17x | 1.20x | 3.35 → 3.25 | 1.4 → 1.5 | 115 → 90 |
+| cache-aside-realistic | 227,909 | 357,227 | 1.57x | 1.63x | 0.66 → 0.94 | 10.3 → 10.4 | 877 → 613 |
+| set-large | 80,332 | 180,239 | 2.24x | 0.83x | 11.96 → 6.2 | 39.8 → 21.9 | 335 → 962 |
+| value-size-1k | 235,146 | 370,006 | 1.57x | 1.50x | 0.83 → 0.63 | 10.2 → 10.1 | 67 → 55 |
+| value-size-16k | 170,474 | 280,513 | 1.65x | 1.54x | 1.21 → 0.74 | 14.7 → 13.4 | 375 → 208 |
+| value-size-256k | 26,716 | 51,044 | 1.91x | 1.22x | 18.9 → 17.28 | 81 → 61.2 | 430 → 311 |
+| value-size-1m | 8,247 | 17,602 | 2.13x | 1.28x | 33.32 → 21.94 | 282.1 → 179 | 1186 → 745 |
+| incr-hot-key | 250,358 | 412,982 | 1.65x | 1.58x | 1.73 → 2.32 | 9.4 → 9.3 | 113 → 69 |
+| get-hot-key | 239,829 | 374,970 | 1.56x | 1.52x | 0.64 → 0.67 | 9.9 → 9.8 | 49 → 45 |
+| hash-session | 231,372 | 371,908 | 1.61x | 1.56x | 0.97 → 0.9 | 10.2 → 10.1 | 77 → 92 |
+| json-get-set | 203,737 | 379,891 | 1.86x | 1.84x | 0.68 → 0.66 | 9.9 → 9.8 | 55 → 40 |
+
+### SQLite mode (`Synchronous` `Normal`, WAL, 256 MiB cache) against the same non-persistent Redis
+
+| Workload | Redis ops/s | Redish v0.6.0 ops/s | v0.6.0 / Redis | v0.5.0 / Redis | Redish p99.9 ms (v0.5.0 → v0.6.0) | Redish CPU s/Mop (v0.5.0 → v0.6.0) | Redish memory MiB (v0.5.0 → v0.6.0) |
+|---|---:|---:|---:|---:|---|---|---|
+| get-set-small | 236,401 | 39,269 | 0.17x | 0.23x | 9.51 → 10.51 | 28 → 43.6 | 239 → 219 |
+| pipeline-16 | 2,293,700 | 179,535 | 0.08x | 0.08x | 13.74 → 12.32 | 7.2 → 7.5 | 252 → 221 |
+| cache-aside-realistic | 226,502 | 101,432 | 0.45x | 0.49x | 10 → 8.36 | 19.5 → 15.4 | 858 → 762 |
+| set-large | 80,222 | 5,126 | 0.06x | 0.06x | 25.22 → 20.06 | 251.6 → 225.2 | 534 → 992 |
+| value-size-1k | 236,778 | 61,367 | 0.26x | 0.26x | 7.64 → 10.4 | 24.9 → 26 | 86 → 116 |
+| value-size-16k | 169,320 | 35,975 | 0.21x | 0.18x | 16.44 → 9.9 | 60.6 → 46.6 | 419 → 248 |
+| value-size-256k | 26,636 | 3,197 | 0.12x | 0.11x | 40.26 → 39.46 | 464.8 → 384.3 | 474 → 290 |
+| value-size-1m | 8,119 | 635 | 0.08x | 0.07x | 186.34 → 182.67 | 3076 → 2034.9 | 1022 → 887 |
+| incr-hot-key | 249,679 | 49,371 | 0.20x | not run | 13.74 | 31.4 | 128 |
+| get-hot-key | 241,181 | 337,473 | 1.40x | not run | 0.74 | 10.9 | 52 |
+| hash-session | 233,215 | 99,623 | 0.43x | not run | 8.11 | 18.1 | 76 |
+| json-get-set | 205,277 | 56,903 | 0.28x | not run | 6.71 | 25.6 | 60 |
+
+### What changed, and why
+
+- **Large values (the goal of v0.6.0).** v0.5.0 decoded every value to a Latin-1 string: a 64 KiB `SET` allocated the
+  64 KiB receive array plus a 128 KiB string on the large object heap, which forced full collections. v0.6.0 stores
+  the received array itself, so a 64 KiB `SET` allocates 1.01x the value (the RedishBinary allocation test), and a large
+  `GET` is sent from the stored array. `set-large` went from 0.83x to 2.24x of Redis, CPU per operation from 39.8 to
+  21.9 s/Mop, and p99.9 from 12.0 to 6.2 ms; 256 KiB and 1 MiB values gained 1.6x to 1.7x.
+- **Small values** are unchanged within noise (1.5x to 1.9x of Redis in both versions): their cost was never the
+  strings. Redish's lead over Redis here comes from using 4 cores against Redis's one thread (`io-threads 1`); Redis
+  with `io-threads 4` (scenario S2) is the fairer comparison and has not been run.
+- **Memory.** Lower in v0.6.0 on 9 of 12 RAM workloads. `set-large` rose (335 to 962 MiB of container memory): without
+  the large-object allocations that forced frequent full collections, Server GC lets the heap grow further before
+  collecting. The live data is smaller (64 KiB arrays instead of 128 KiB strings).
+- **SQLite** is bound by the commit each batch makes before its replies go out, in both versions; byte storage moved it
+  little (value sizes 16 KiB to 1 MiB gained 1.1x to 1.4x, `get-set-small` measured 0.17x against 0.23x, within the
+  run-to-run spread SQLite showed in both rounds). Reads that hit the cache (`get-hot-key`, 1.40x of Redis) run at RAM
+  speed. Group commit (P7) is the item that addresses the rest.
+
+## Round 1 results (v0.2.1)
 
 All tables: median of 3 runs (min to max in brackets), 50 connections (200 for `incr-hot-key`), 5 s warm-up, 15 s
 measured, scale 0.1, Redis and Redish each on 4 cores (section 4.2). Ratio is Redish throughput divided by Redis
@@ -477,6 +549,13 @@ round should attribute them with `dotnet-trace`.
 
 Ordered by priority. Expected gains are against R1 (RAM) and R2 (SQLite) on this host; each item should be checked
 by re-running the affected workloads with `tests/RedishPerfComparison.sh` before and after.
+
+**Status at v0.6.0:** P1 (deadlock), P2 (logging), P3 (Server GC), and P4 (values as bytes) have shipped, and most of
+P5 and P6 (allocation-free command lookup, single-lock fast path, lock-free RAM storage and client registry). P10 is
+partly done (Round 2 re-measures R1 and R2). Open: P7 (SQLite group commit), P8 (expiry index), P9 (asynchronous
+flush), the rest of P10 (`redis-benchmark`, memtier, Redis with `io-threads 4`, the durable S3/S4 pair, `dotnet-trace`
+profiles). The table below is the Round 1 plan as written; where it names `WriteBulkAsync` or `RespRequest.IsOwned`,
+0.6.0 provides `AppendBulk(byte[])` by reference and `TakeArgument`.
 
 | # | Item | Suspected cost | Evidence | Change | Expected gain |
 |---|---|---|---|---|---|
