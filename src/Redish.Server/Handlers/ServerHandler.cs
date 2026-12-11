@@ -1,7 +1,10 @@
 namespace Redish.Server.Handlers
 {
     using System;
+    using RedisResp;
+    using Redish.Server.Commands;
     using Redish.Server.Settings;
+    using Redish.Server.Utilities;
     using SyslogLogging;
 
     /// <summary>
@@ -48,10 +51,132 @@ namespace Redish.Server.Handlers
         /// Handles the CONFIG command.
         /// </summary>
         /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleConfigCommand(string[] commandArgs)
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleConfigCommand(CommandArguments commandArgs, RespReplyBuffer replies)
         {
-            if (commandArgs.Length < 2)
+            RespReplies.Raw(replies, ConfigReply(commandArgs));
+        }
+
+        /// <summary>
+        /// Handles the SENTINEL command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleSentinelCommand(CommandArguments commandArgs, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, SentinelReply(commandArgs));
+        }
+
+        /// <summary>
+        /// Handles the CLUSTER command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleClusterCommand(CommandArguments commandArgs, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, ClusterReply(commandArgs));
+        }
+
+        /// <summary>
+        /// Handles the SUBSCRIBE command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="clientGuid">The GUID of the client that issued the command.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleSubscribeCommand(CommandArguments commandArgs, Guid clientGuid, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, SubscribeReply(commandArgs, clientGuid));
+        }
+
+        /// <summary>
+        /// Handles the UNSUBSCRIBE command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="clientGuid">The GUID of the client that issued the command.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleUnsubscribeCommand(CommandArguments commandArgs, Guid clientGuid, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, UnsubscribeReply(commandArgs, clientGuid));
+        }
+
+        /// <summary>
+        /// Handles the PUBLISH command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandlePublishCommand(CommandArguments commandArgs, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, PublishReply(commandArgs));
+        }
+
+        /// <summary>
+        /// Handles the COMMAND command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleCommandCommand(CommandArguments commandArgs, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, CommandReply(commandArgs));
+        }
+
+        /// <summary>
+        /// Handles the ROLE command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleRoleCommand(CommandArguments commandArgs, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, RoleReply(commandArgs));
+        }
+
+        /// <summary>
+        /// Handles the TIME command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleTimeCommand(CommandArguments commandArgs, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, TimeReply(commandArgs));
+        }
+
+        /// <summary>
+        /// Handles the MEMORY command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleMemoryCommand(CommandArguments commandArgs, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, MemoryReply(commandArgs));
+        }
+
+        /// <summary>
+        /// Handles the MODULE command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleModuleCommand(CommandArguments commandArgs, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, ModuleReply(commandArgs));
+        }
+
+        /// <summary>
+        /// Handles the LATENCY command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleLatencyCommand(CommandArguments commandArgs, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, LatencyReply(commandArgs));
+        }
+
+        #endregion
+
+
+        #region Private-Methods
+
+        private string ConfigReply(CommandArguments commandArgs)
+        {
+            if (commandArgs.Count < 2)
             {
                 return "-ERR wrong number of arguments for 'config' command\r\n";
             }
@@ -60,7 +185,7 @@ namespace Redish.Server.Handlers
             switch (subCommand)
             {
                 case "GET":
-                    if (commandArgs.Length < 3)
+                    if (commandArgs.Count < 3)
                     {
                         return "-ERR wrong number of arguments for 'config get' command\r\n";
                     }
@@ -84,14 +209,9 @@ namespace Redish.Server.Handlers
             }
         }
 
-        /// <summary>
-        /// Handles the SENTINEL command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleSentinelCommand(string[] commandArgs)
+        private string SentinelReply(CommandArguments commandArgs)
         {
-            if (commandArgs.Length < 2)
+            if (commandArgs.Count < 2)
             {
                 return "-ERR wrong number of arguments for 'sentinel' command\r\n";
             }
@@ -127,14 +247,9 @@ namespace Redish.Server.Handlers
             }
         }
 
-        /// <summary>
-        /// Handles the CLUSTER command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleClusterCommand(string[] commandArgs)
+        private string ClusterReply(CommandArguments commandArgs)
         {
-            if (commandArgs.Length < 2)
+            if (commandArgs.Count < 2)
             {
                 return "-ERR wrong number of arguments for 'cluster' command\r\n";
             }
@@ -151,15 +266,9 @@ namespace Redish.Server.Handlers
             }
         }
 
-        /// <summary>
-        /// Handles the SUBSCRIBE command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <param name="clientGuid">The GUID of the client that issued the command.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleSubscribeCommand(string[] commandArgs, Guid clientGuid)
+        private string SubscribeReply(CommandArguments commandArgs, Guid clientGuid)
         {
-            if (commandArgs.Length < 2)
+            if (commandArgs.Count < 2)
             {
                 return "-ERR wrong number of arguments for 'subscribe' command\r\n";
             }
@@ -173,29 +282,18 @@ namespace Redish.Server.Handlers
             return $"*3\r\n$9\r\nsubscribe\r\n${channel.Length}\r\n{channel}\r\n:1\r\n";
         }
 
-        /// <summary>
-        /// Handles the UNSUBSCRIBE command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <param name="clientGuid">The GUID of the client that issued the command.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleUnsubscribeCommand(string[] commandArgs, Guid clientGuid)
+        private string UnsubscribeReply(CommandArguments commandArgs, Guid clientGuid)
         {
-            string channel = commandArgs.Length > 1 ? commandArgs[1] : "*";
+            string channel = commandArgs.Count > 1 ? commandArgs[1] : "*";
             
             
             // Return unsubscription confirmation in Redis pub/sub format
             return $"*3\r\n$11\r\nunsubscribe\r\n${channel.Length}\r\n{channel}\r\n:0\r\n";
         }
 
-        /// <summary>
-        /// Handles the PUBLISH command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandlePublishCommand(string[] commandArgs)
+        private string PublishReply(CommandArguments commandArgs)
         {
-            if (commandArgs.Length < 3)
+            if (commandArgs.Count < 3)
             {
                 return "-ERR wrong number of arguments for 'publish' command\r\n";
             }
@@ -207,34 +305,19 @@ namespace Redish.Server.Handlers
             return ":0\r\n";
         }
 
-        /// <summary>
-        /// Handles the COMMAND command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleCommandCommand(string[] commandArgs)
+        private string CommandReply(CommandArguments commandArgs)
         {
             // Basic COMMAND implementation - return empty array for compatibility
             return "*0\r\n";
         }
 
-        /// <summary>
-        /// Handles the ROLE command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleRoleCommand(string[] commandArgs)
+        private string RoleReply(CommandArguments commandArgs)
         {
             // Return master role with replication info
             return "*3\r\n$6\r\nmaster\r\n:0\r\n*0\r\n";
         }
 
-        /// <summary>
-        /// Handles the TIME command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleTimeCommand(string[] commandArgs)
+        private string TimeReply(CommandArguments commandArgs)
         {
             long unixTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             int microseconds = DateTimeOffset.UtcNow.Microsecond;
@@ -242,14 +325,9 @@ namespace Redish.Server.Handlers
             return $"*2\r\n${unixTime.ToString().Length}\r\n{unixTime}\r\n${microseconds.ToString().Length}\r\n{microseconds}\r\n";
         }
 
-        /// <summary>
-        /// Handles the MEMORY command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleMemoryCommand(string[] commandArgs)
+        private string MemoryReply(CommandArguments commandArgs)
         {
-            if (commandArgs.Length < 2)
+            if (commandArgs.Count < 2)
             {
                 return "-ERR wrong number of arguments for 'memory' command\r\n";
             }
@@ -265,14 +343,9 @@ namespace Redish.Server.Handlers
             }
         }
 
-        /// <summary>
-        /// Handles the MODULE command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleModuleCommand(string[] commandArgs)
+        private string ModuleReply(CommandArguments commandArgs)
         {
-            if (commandArgs.Length < 2)
+            if (commandArgs.Count < 2)
             {
                 return "-ERR wrong number of arguments for 'module' command\r\n";
             }
@@ -288,14 +361,9 @@ namespace Redish.Server.Handlers
             }
         }
 
-        /// <summary>
-        /// Handles the LATENCY command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleLatencyCommand(string[] commandArgs)
+        private string LatencyReply(CommandArguments commandArgs)
         {
-            if (commandArgs.Length < 2)
+            if (commandArgs.Count < 2)
             {
                 return "-ERR wrong number of arguments for 'latency' command\r\n";
             }
@@ -313,11 +381,6 @@ namespace Redish.Server.Handlers
                     return $"-ERR unknown subcommand '{subCommand}'\r\n";
             }
         }
-
-        #endregion
-
-
-        #region Private-Methods
 
         #endregion
 

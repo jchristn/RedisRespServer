@@ -1,4 +1,4 @@
- namespace Redish.Server
+namespace Redish.Server
 {
     using System;
     using System.Collections.Concurrent;
@@ -27,16 +27,17 @@
     /// A Redis-compatible server implementation using RespInterface with in-memory storage.
     /// </summary>
     /// <remarks>
-    /// This class implements a subset of Redis commands using the RespInterface class
-    /// for protocol handling and in-memory storage for data persistence. Supported commands
-    /// include GET, SET, DEL, EXISTS, KEYS, PING, and FLUSHDB.
+    /// Requests arrive as <see cref="RespRequest"/> views and are read through <see cref="CommandArguments"/>: keys and
+    /// names as Latin-1 strings, values as byte arrays taken from the request. Handlers write replies into the
+    /// connection's <see cref="RespReplyBuffer"/>, so a stored value is written from its array (by reference from
+    /// 64 KiB) and is never turned into a string.
     /// </remarks>
     public class RedishServer : IDisposable
     {
 #pragma warning disable CS8600 // Converting null literal or possible null value to non-nullable type.
 #pragma warning disable CS8602 // Dereference of a possibly null reference.
 
-        private static readonly bool _EnableDebugLogging = false;
+        #region Public-Members
 
         /// <summary>
         /// Gets the port number on which the server is listening.
@@ -62,6 +63,13 @@
         /// <value>The RespInterface providing event handling and authentication functionality.</value>
         public RespInterface RespInterface => _Resp;
 
+        #endregion
+
+
+        #region Private-Members
+
+        private static readonly bool _EnableDebugLogging = false;
+        private const int ReplyHeadBytes = 32;
         private readonly ServerSettings _Settings;
         private readonly RespInterface _Resp;
         private readonly StorageBase _Storage;
@@ -89,6 +97,11 @@
         private ServerInfoHandler _ServerInfoHandler;
         private AclHandler _AclHandler;
         private readonly ServerTelemetrySource _TelemetrySource;
+
+        #endregion
+
+
+        #region Constructors-and-Factories
 
         /// <summary>
         /// Initializes a new instance of the <see cref="RedishServer"/> class.
@@ -165,6 +178,11 @@
             };
         }
 
+        #endregion
+
+
+        #region Public-Methods
+
         /// <summary>
         /// Starts the Redis server and begins listening for client connections.
         /// </summary>
@@ -201,34 +219,59 @@
         }
 
         /// <summary>
-        /// Gets the value associated with the specified key.
+        /// Gets a string value's bytes.
         /// </summary>
-        /// <param name="key">The key to retrieve the value for.</param>
-        /// <returns>The value associated with the key, or null if the key does not exist.</returns>
+        /// <param name="key">The key.</param>
+        /// <returns>The stored bytes, or null when the key does not exist, has expired, or does not hold a string.</returns>
         /// <exception cref="ArgumentNullException">Thrown when key is null.</exception>
         /// <remarks>
-        /// This method implements the Redis GET command functionality.
-        /// Returns null if the key does not exist in the storage.
+        /// The array returned is the stored array itself, not a copy (pending replies may be writing it too): do not
+        /// change it. Copy it to keep a version that must not change.
         /// </remarks>
-        public string? Get(string key)
+        public byte[]? Get(string key)
         {
             return _StringHandler.Get(key);
         }
 
         /// <summary>
-        /// Sets the value for the specified key.
+        /// Gets a string value decoded as UTF-8: a convenience over <see cref="Get"/> for text values.
         /// </summary>
-        /// <param name="key">The key to set the value for.</param>
-        /// <param name="value">The value to store.</param>
+        /// <param name="key">The key.</param>
+        /// <returns>The text, or null when the key does not exist, has expired, or does not hold a string. Bytes that
+        /// are not valid UTF-8 decode to U+FFFD.</returns>
         /// <exception cref="ArgumentNullException">Thrown when key is null.</exception>
+        public string? GetString(string key)
+        {
+            byte[]? value = _StringHandler.Get(key);
+            return value == null ? null : Encoding.UTF8.GetString(value);
+        }
+
+        /// <summary>
+        /// Sets a string value, replacing any value the key holds, and commits it.
+        /// </summary>
+        /// <param name="key">The key.</param>
+        /// <param name="value">The bytes. The array is stored as is, not copied: do not change it afterwards.</param>
+        /// <exception cref="ArgumentNullException">Thrown when key or value is null.</exception>
         /// <remarks>
-        /// This method implements the Redis SET command functionality.
-        /// If the key already exists, its value will be overwritten.
+        /// This is SET for an embedding host. Keys are strings whose characters are bytes (Latin-1), as clients see
+        /// them: a key a client sends as the bytes <c>caf\xC3\xA9</c> is the string <c>"caf\u00C3\u00A9"</c> here.
         /// </remarks>
-        public void Set(string key, string value)
+        public void Set(string key, byte[] value)
         {
             _StringHandler.Set(key, value);
             _Storage.Commit();
+        }
+
+        /// <summary>
+        /// Sets a string value from text, encoded as UTF-8: a convenience over <see cref="Set(string, byte[])"/>.
+        /// </summary>
+        /// <param name="key">The key.</param>
+        /// <param name="value">The text.</param>
+        /// <exception cref="ArgumentNullException">Thrown when key or value is null.</exception>
+        public void Set(string key, string value)
+        {
+            if (value == null) throw new ArgumentNullException(nameof(value));
+            Set(key, Encoding.UTF8.GetBytes(value));
         }
 
         /// <summary>
@@ -317,22 +360,25 @@
             _Storage?.Dispose();
         }
 
+        #endregion
+
+
+        #region Private-Methods
+
         private void OnRequestReceived(object? sender, RespRequestEventArgs e)
         {
             try
             {
-                // The request is a view over the receive buffer: each argument is decoded from it once, with no copy.
+                // The request is a view over the receive buffer, valid until the batch's RequestsParsed: handlers read
+                // names and keys as Latin-1 strings and take values as byte arrays (CommandArguments), with no copy of
+                // a large value.
                 RespRequest request = e.Request;
-                int count = request.Count;
-                if (count == 0) return;
+                if (request.Count == 0) return;
                 if (!_ReplyBuffers.TryGetValue(e.ClientGUID, out RespReplyBuffer? buffer)) return;
 
-                // Latin-1 maps each byte to one char, so values round-trip byte for byte (replies are encoded the same way).
-                string[] commandArgs = new string[count];
-                for (int i = 0; i < count; i++) commandArgs[i] = Encoding.Latin1.GetString(request[i]);
-
-                if (_EnableDebugLogging) LogDebug($"received {(request.IsInline ? "inline" : "multibulk")} command: {string.Join(" ", commandArgs)}");
-                HandleRedisCommand(commandArgs, e.ClientGUID, buffer);
+                CommandArguments args = new CommandArguments(request);
+                if (_EnableDebugLogging) LogDebug($"received {(request.IsInline ? "inline" : "multibulk")} command: {string.Join(" ", args)}");
+                HandleRedisCommand(args, e.ClientGUID, buffer);
             }
             catch (Exception ex)
             {
@@ -385,7 +431,7 @@
         private void OnClientConnected(object? sender, ClientConnectedEventArgs e)
         {
             Log($"client connected: {e.GUID} from {e.RemoteEndPoint}");
-            
+
             // The connect event carries the connection itself and its local endpoint, so no lookup is needed.
             if (e.Client == null) return;
             _ReplyBuffers.TryAdd(e.GUID, new RespReplyBuffer());
@@ -412,7 +458,7 @@
             {
                 _Logging.Debug(_Header + $"client disconnected: {e.GUID} - {e.Reason}");
             }
-            
+
             _ClientInfos.TryRemove(e.GUID, out _);
             if (_ReplyBuffers.TryRemove(e.GUID, out RespReplyBuffer? buffer)) buffer.Dispose();
         }
@@ -421,49 +467,50 @@
         {
             string clientInfo = e.GUID.HasValue ? $" (Client: {e.GUID})" : "";
             _Logging.Debug(_Header + $"error occurred for client {clientInfo}{Environment.NewLine}{e.ToString()}");
-            
+
             if (e.Exception != null)
             {
                 _Logging.Warn(_Header + $"exception details{Environment.NewLine}{e.Exception.ToString()}");
             }
         }
 
-        private void HandleRedisCommand(string[] commandArgs, Guid clientGuid, RespReplyBuffer replies)
+        private void HandleRedisCommand(CommandArguments args, Guid clientGuid, RespReplyBuffer replies)
         {
-            if (commandArgs.Length == 0) return;
+            if (args.Count == 0) return;
 
-            string command = commandArgs[0].ToUpperInvariant();
-            string response;
-            byte[]? binaryResponse = null;
-            int directBytes = -1;
+            string command = args.String(0).ToUpperInvariant();
 
-            // Track client activity
+            // Track client activity; the buffer's logical writers (null, map, set, boolean) follow the connection's
+            // protocol, which HELLO and RESET change.
             if (_ClientInfos.TryGetValue(clientGuid, out ClientInfo activityInfo))
             {
                 activityInfo.LastActivityUtc = DateTime.UtcNow;
                 activityInfo.LastCommand = command;
             }
 
+            replies.Protocol = activityInfo?.RespVersion ?? RespVersionEnum.RESP2;
+
             Interlocked.Increment(ref _CommandsProcessed);
-            CommandInfo? commandInfo = CommandTable.Resolve(commandArgs);
+            CommandInfo? commandInfo = CommandTable.Resolve(args);
             int database = activityInfo?.SelectedDatabase ?? 0;
-            List<string> commandKeys = KeysOf(commandInfo, commandArgs);
+            List<string> commandKeys = KeysOf(commandInfo, args);
 
             // Telemetry: one span per command (child of the library's resp.dispatch span) with execute and respond stages.
             string operation = RedishInstrumentation.NormalizeOperation(command);
             long commandStart = Stopwatch.GetTimestamp();
-            Activity? commandActivity = RedishInstrumentation.StartCommand(operation, clientGuid, commandArgs.Length - 1);
+            Activity? commandActivity = RedishInstrumentation.StartCommand(operation, clientGuid, args.Count - 1);
             string outcome = RedishTelemetry.OutcomeOk;
             string? errorType = null;
             Exception? failure = null;
-            int responseBytes = 0;
+            int replyStart = replies.Length;
+            bool hadReferences = replies.HasReferences;
             bool executeOpen = true;
             long stageStart = Stopwatch.GetTimestamp();
             Activity? stageActivity = RedishInstrumentation.StartStage(RedishTelemetry.StageExecute);
 
             try
             {
-                string? refusal = CheckAccess(commandInfo, commandArgs, commandKeys, activityInfo);
+                string? refusal = CheckAccess(commandInfo, args, commandKeys, activityInfo);
 
                 // The command runs against its connection's database, holding the locks of the keys it names, so it is
                 // atomic with respect to other commands on those keys. Whole-database commands lock in storage.
@@ -472,424 +519,37 @@
                     ? _Locks.Acquire(database, commandKeys)
                     : null)
                 {
-                if (refusal != null)
-                {
-                    response = refusal;
-                    if (commandInfo == null) outcome = RedishTelemetry.OutcomeUnknownCommand;
-                }
-                else
-                switch (command)
-                {
-                    case "PING":
-                        response = "+PONG\r\n";
-                        break;
-
-                    case "ECHO":
-                        if (commandArgs.Length > 1)
-                        {
-                            string echoValue = commandArgs[1];
-                            
-                            // Convert the echo value to bytes using Latin1 to preserve binary data
-                            byte[] echoBytes = System.Text.Encoding.Latin1.GetBytes(echoValue);
-                            
-                            // Build RESP bulk string response as raw bytes to avoid UTF-8 corruption
-                            byte[] lengthPrefix = System.Text.Encoding.ASCII.GetBytes($"${echoBytes.Length}\r\n");
-                            byte[] terminator = System.Text.Encoding.ASCII.GetBytes("\r\n");
-                            
-                            byte[] respResponse = new byte[lengthPrefix.Length + echoBytes.Length + terminator.Length];
-                            lengthPrefix.CopyTo(respResponse, 0);
-                            echoBytes.CopyTo(respResponse, lengthPrefix.Length);
-                            terminator.CopyTo(respResponse, lengthPrefix.Length + echoBytes.Length);
-                            
-                            // Sent as raw bytes below, skipping the string reply path
-                            binaryResponse = respResponse;
-                            response = string.Empty;
-                        }
-                        else
-                        {
-                            response = "-ERR wrong number of arguments for 'echo' command\r\n";
-                        }
-                        break;
-
-                    case "GET":
-                        if (commandArgs.Length > 1)
-                        {
-                            string? value = Get(commandArgs[1]);
-                            if (value != null)
-                            {
-                                // Written straight into the reply buffer: no reply string, no intermediate array.
-                                binaryResponse = Array.Empty<byte>();
-                                directBytes = AppendLatin1Bulk(replies, value);
-                                response = "$";
-                            }
-                            else
-                            {
-                                response = FormatNullResponse(clientGuid);
-                            }
-                        }
-                        else
-                        {
-                            response = "-ERR wrong number of arguments for 'get' command\r\n";
-                        }
-                        break;
-
-                    case "SET":
-                        if (commandArgs.Length > 2)
-                        {
-                            // Not the public Set: it commits, and committing while holding key locks inverts the store's
-                            // lock order (writer lock, then stripes) and deadlocks concurrent writers. The batch commit in
-                            // OnRequestsParsed saves the write before the reply goes out.
-                            _StringHandler.Set(commandArgs[1], commandArgs[2]);
-                            response = "+OK\r\n";
-                        }
-                        else
-                        {
-                            response = "-ERR wrong number of arguments for 'set' command\r\n";
-                        }
-                        break;
-
-                    case "DEL":
-                        if (commandArgs.Length > 1)
-                        {
-                            long deleted = 0;
-                            for (int i = 1; i < commandArgs.Length; i++)
-                            {
-                                if (_Storage.TryRemove(commandArgs[i], out _)) deleted++;
-                            }
-                            response = $":{deleted}\r\n";
-                        }
-                        else
-                        {
-                            response = "-ERR wrong number of arguments for 'del' command\r\n";
-                        }
-                        break;
-
-                    case "EXISTS":
-                        if (commandArgs.Length > 1)
-                        {
-                            long existing = 0;
-                            for (int i = 1; i < commandArgs.Length; i++)
-                            {
-                                if (Exists(commandArgs[i])) existing++;
-                            }
-                            response = $":{existing}\r\n";
-                        }
-                        else
-                        {
-                            response = "-ERR wrong number of arguments for 'exists' command\r\n";
-                        }
-                        break;
-
-                    case "KEYS":
-                        string pattern = commandArgs.Length > 1 ? commandArgs[1] : "*";
-                        string[] keys = Keys(pattern);
-                        string keysArray = string.Join("", keys.Select(k => $"${k.Length}\r\n{k}\r\n"));
-                        response = $"*{keys.Length}\r\n{keysArray}";
-                        break;
-
-                    case "FLUSHDB":
-                        _Storage.Clear();
-                        response = "+OK\r\n";
-                        break;
-
-                    case "AUTH":
-                        response = _ConnectionHandler.HandleAuthCommand(commandArgs, clientGuid);
-                        break;
-
-                    case "INFO":
-                        response = _ServerInfoHandler.HandleInfoCommand(commandArgs);
-                        break;
-
-                    case "CLIENT":
-                        response = _ConnectionHandler.HandleClientCommand(commandArgs, clientGuid);
-                        break;
-
-                    case "CONFIG":
-                        response = _ServerHandler.HandleConfigCommand(commandArgs);
-                        break;
-
-                    case "SENTINEL":
-                        response = _ServerHandler.HandleSentinelCommand(commandArgs);
-                        break;
-
-                    case "CLUSTER":
-                        response = _ServerHandler.HandleClusterCommand(commandArgs);
-                        break;
-
-                    case "SUBSCRIBE":
-                        response = _ServerHandler.HandleSubscribeCommand(commandArgs, clientGuid);
-                        break;
-
-                    case "UNSUBSCRIBE":
-                        response = _ServerHandler.HandleUnsubscribeCommand(commandArgs, clientGuid);
-                        break;
-
-                    case "PUBLISH":
-                        response = _ServerHandler.HandlePublishCommand(commandArgs);
-                        break;
-
-                    case "HELLO":
-                        response = _ConnectionHandler.HandleHelloCommand(commandArgs, clientGuid);
-                        break;
-
-                    case "COMMAND":
-                        response = _ServerHandler.HandleCommandCommand(commandArgs);
-                        break;
-
-                    case "SELECT":
-                        response = _ConnectionHandler.HandleSelectCommand(commandArgs, clientGuid);
-                        break;
-
-                    case "ROLE":
-                        response = _ServerHandler.HandleRoleCommand(commandArgs);
-                        break;
-
-                    case "TIME":
-                        response = _ServerHandler.HandleTimeCommand(commandArgs);
-                        break;
-
-                    case "MEMORY":
-                        response = _ServerHandler.HandleMemoryCommand(commandArgs);
-                        break;
-
-                    case "ACL":
-                        response = _AclHandler.HandleAclCommand(commandArgs, activityInfo?.User);
-                        break;
-
-                    case "MODULE":
-                        response = _ServerHandler.HandleModuleCommand(commandArgs);
-                        break;
-
-                    case "LATENCY":
-                        response = _ServerHandler.HandleLatencyCommand(commandArgs);
-                        break;
-
-                    case "SCAN":
-                        response = HandleScanCommand(commandArgs);
-                        break;
-
-                    case "TYPE":
-                        response = _KeyHandler.HandleTypeCommand(commandArgs);
-                        break;
-
-                    case "TTL":
-                        response = _KeyHandler.HandleTtlCommand(commandArgs);
-                        break;
-
-                    case "MGET":
-                        response = _StringHandler.HandleMgetCommand(commandArgs, GetClientRespVersion(clientGuid));
-                        break;
-
-                    case "MSET":
-                        response = _StringHandler.HandleMsetCommand(commandArgs);
-                        break;
-
-                    case "INCR":
-                        response = _StringHandler.HandleIncrCommand(commandArgs);
-                        break;
-
-                    case "INCRBY":
-                        response = _StringHandler.HandleIncrByCommand(commandArgs);
-                        break;
-
-                    case "DECR":
-                        response = _StringHandler.HandleDecrCommand(commandArgs);
-                        break;
-
-                    case "HMSET":
-                        response = _HashHandler.HandleHmsetCommand(commandArgs);
-                        break;
-
-                    case "HGETALL":
-                        response = _HashHandler.HandleHgetallCommand(commandArgs, GetClientRespVersion(clientGuid));
-                        break;
-
-                    case "INCRBYFLOAT":
-                        response = _StringHandler.HandleIncrByFloatCommand(commandArgs, GetClientRespVersion(clientGuid));
-                        break;
-
-                    case "STRLEN":
-                        response = _StringHandler.HandleStrlenCommand(commandArgs);
-                        break;
-
-                    case "GETRANGE":
-                        response = _StringHandler.HandleGetrangeCommand(commandArgs);
-                        break;
-
-                    case "HSET":
-                        response = _HashHandler.HandleHsetCommand(commandArgs);
-                        break;
-
-                    case "HGET":
-                        response = _HashHandler.HandleHgetCommand(commandArgs);
-                        break;
-
-                    case "HDEL":
-                        response = _HashHandler.HandleHdelCommand(commandArgs);
-                        break;
-
-                    case "HLEN":
-                        response = _HashHandler.HandleHlenCommand(commandArgs);
-                        break;
-
-                    case "DBSIZE":
-                        response = _ServerInfoHandler.HandleDbsizeCommand(commandArgs);
-                        break;
-
-                    case "EXPIRE":
-                        response = _KeyHandler.HandleExpireCommand(commandArgs);
-                        break;
-
-                    case "PERSIST":
-                        response = _KeyHandler.HandlePersistCommand(commandArgs);
-                        break;
-
-                    case "HSCAN":
-                        response = _HashHandler.HandleHscanCommand(commandArgs);
-                        break;
-
-                    case "HEXISTS":
-                        response = _HashHandler.HandleHexistsCommand(commandArgs);
-                        break;
-
-                    // List commands
-                    case "RPUSH":
-                        response = _ListHandler.HandleRpushCommand(commandArgs);
-                        break;
-                    case "LPUSH":
-                        response = _ListHandler.HandleLpushCommand(commandArgs);
-                        break;
-                    case "RPOP":
-                        response = _ListHandler.HandleRpopCommand(commandArgs);
-                        break;
-                    case "LPOP":
-                        response = _ListHandler.HandleLpopCommand(commandArgs);
-                        break;
-                    case "LRANGE":
-                        response = _ListHandler.HandleLrangeCommand(commandArgs);
-                        break;
-                    case "LLEN":
-                        response = _ListHandler.HandleLlenCommand(commandArgs);
-                        break;
-
-                    // Set commands
-                    case "SADD":
-                        response = _SetHandler.HandleSaddCommand(commandArgs);
-                        break;
-                    case "SREM":
-                        response = _SetHandler.HandleSremCommand(commandArgs);
-                        break;
-                    case "SMEMBERS":
-                        response = _SetHandler.HandleSmembersCommand(commandArgs);
-                        break;
-                    case "SISMEMBER":
-                        response = _SetHandler.HandleSismemberCommand(commandArgs);
-                        break;
-                    case "SCARD":
-                        response = _SetHandler.HandleScardCommand(commandArgs);
-                        break;
-                    case "SPOP":
-                        response = _SetHandler.HandleSpopCommand(commandArgs);
-                        break;
-                    case "SRANDMEMBER":
-                        response = _SetHandler.HandleSrandmemberCommand(commandArgs);
-                        break;
-
-                    // Sorted Set commands
-                    case "ZADD":
-                        response = _SortedSetHandler.HandleZaddCommand(commandArgs);
-                        break;
-                    case "ZREM":
-                        response = _SortedSetHandler.HandleZremCommand(commandArgs);
-                        break;
-                    case "ZSCORE":
-                        response = _SortedSetHandler.HandleZscoreCommand(commandArgs);
-                        break;
-                    case "ZCARD":
-                        response = _SortedSetHandler.HandleZcardCommand(commandArgs);
-                        break;
-                    case "ZRANGE":
-                        response = _SortedSetHandler.HandleZrangeCommand(commandArgs);
-                        break;
-                    case "ZINCRBY":
-                        response = _SortedSetHandler.HandleZincrbyCommand(commandArgs);
-                        break;
-
-                    // JSON commands
-                    case "JSON.SET":
-                        response = _JsonHandler.HandleJsonSetCommand(commandArgs);
-                        break;
-                    case "JSON.GET":
-                        response = _JsonHandler.HandleJsonGetCommand(commandArgs);
-                        break;
-                    case "JSON.DEL":
-                        response = _JsonHandler.HandleJsonDelCommand(commandArgs);
-                        break;
-
-                    // Stream commands
-                    case "XADD":
-                        response = _StreamHandler.HandleXaddCommand(commandArgs);
-                        break;
-                    case "XRANGE":
-                        response = _StreamHandler.HandleXrangeCommand(commandArgs);
-                        break;
-                    case "XLEN":
-                        response = _StreamHandler.HandleXlenCommand(commandArgs);
-                        break;
-                    case "XDEL":
-                        response = _StreamHandler.HandleXdelCommand(commandArgs);
-                        break;
-                    case "XINFO":
-                        response = _StreamHandler.HandleXinfoCommand(commandArgs);
-                        break;
-
-                    case "QUIT":
-                        response = "+OK\r\n";
-                        if (activityInfo != null) activityInfo.CloseAfterReplies = true;
-                        break;
-
-                    case "RESET":
-                        response = _ConnectionHandler.HandleResetCommand(clientGuid);
-                        break;
-
-                    case "FLUSHALL":
-                        _Router.ClearAll();
-                        response = "+OK\r\n";
-                        break;
-
-                    case "RANDOMKEY":
-                        string? randomKey = _Storage.RandomKey();
-                        response = randomKey != null ? $"${randomKey.Length}\r\n{randomKey}\r\n" : FormatNullResponse(clientGuid);
-                        break;
-
-                    default:
-                        response = UnknownCommandReply(commandArgs);
+                    if (refusal != null)
+                    {
+                        RespReplies.Raw(replies, refusal);
+                        if (commandInfo == null) outcome = RedishTelemetry.OutcomeUnknownCommand;
+                    }
+                    else if (!Dispatch(command, args, clientGuid, activityInfo, replies))
+                    {
+                        RespReplies.Raw(replies, UnknownCommandReply(args));
                         outcome = RedishTelemetry.OutcomeUnknownCommand;
-                        break;
-                }
+                    }
 
-                // Values changed in place (HSET on a cached hash, for example) are marked so storage saves them.
-                if (refusal == null && commandInfo != null && commandInfo.IsWrite)
-                {
-                    foreach (string key in commandKeys) _Storage.MarkWritten(key);
-                }
+                    // Values changed in place (HSET on a cached hash, for example) are marked so storage saves them.
+                    if (refusal == null && commandInfo != null && commandInfo.IsWrite)
+                    {
+                        foreach (string key in commandKeys) _Storage.MarkWritten(key);
+                    }
                 }
 
                 executeOpen = false;
                 RedishInstrumentation.StageCompleted(stageActivity, RedishTelemetry.StageExecute, operation, stageStart, null);
 
+                // The reply was written by the handler; the respond stage reads its outcome from the bytes written.
                 stageStart = Stopwatch.GetTimestamp();
                 stageActivity = RedishInstrumentation.StartStage(RedishTelemetry.StageRespond);
-                responseBytes = directBytes >= 0
-                    ? directBytes
-                    : binaryResponse != null
-                        ? AppendReply(replies, binaryResponse)
-                        : AppendReply(replies, response);
+                Span<byte> head = stackalloc byte[ReplyHeadBytes];
+                int headLength = ReadReplyHead(replies, replyStart, hadReferences, head);
                 RedishInstrumentation.StageCompleted(stageActivity, RedishTelemetry.StageRespond, operation, stageStart, null);
 
-                errorType = RedishInstrumentation.ErrorReplyCode(response);
+                errorType = RedishInstrumentation.ErrorReplyCode(head.Slice(0, headLength));
                 if (errorType != null && outcome == RedishTelemetry.OutcomeOk) outcome = RedishTelemetry.OutcomeError;
-                RedishInstrumentation.RecordLookup(operation, response);
+                RedishInstrumentation.RecordLookup(operation, head.Slice(0, headLength));
             }
             catch (Exception ex)
             {
@@ -901,65 +561,195 @@
                 failure = ex;
 
                 _Logging.Warn(_Header + $"error processing command{Environment.NewLine}{ex.ToString()}");
-                responseBytes = AppendReply(replies, "-ERR internal server error\r\n");
+                RespReplies.Error(replies, "ERR internal server error");
             }
             finally
             {
-                RedishInstrumentation.CommandCompleted(commandActivity, operation, commandStart, outcome, errorType, responseBytes, failure);
+                RedishInstrumentation.CommandCompleted(commandActivity, operation, commandStart, outcome, errorType, replies.Length - replyStart, failure);
             }
         }
 
-        private static int AppendReply(RespReplyBuffer replies, string response)
+        // Runs a command's handler, which writes its reply. Returns false for a command with no handler.
+        private bool Dispatch(string command, CommandArguments args, Guid clientGuid, ClientInfo? activityInfo, RespReplyBuffer replies)
         {
-            // Replies are built as strings whose chars are bytes (values were decoded as Latin-1, and bulk lengths
-            // count chars), so they are encoded back as Latin-1, straight into the pooled reply buffer.
-            int length = response.Length;
-            if (length == 0) return 0;
-            Span<byte> target = replies.GetSpan(length);
-            int written = Encoding.Latin1.GetBytes(response, target);
-            replies.Advance(written);
-            return written;
-        }
-
-        private static int AppendLatin1Bulk(RespReplyBuffer replies, string value)
-        {
-            // $<len>\r\n<value>\r\n, with the value encoded in place.
-            int before = replies.Length;
-            using (RespBulkScope bulk = replies.BeginBulk())
+            switch (command)
             {
-                if (value.Length > 0)
-                {
-                    Span<byte> target = bulk.GetSpan(value.Length);
-                    bulk.Advance(Encoding.Latin1.GetBytes(value, target));
-                }
+                case "PING":
+                    RespReplies.Status(replies, "PONG");
+                    return true;
+
+                case "ECHO":
+                    replies.AppendBulk(args.Span(1));
+                    return true;
+
+                case "GET":
+                    _StringHandler.HandleGetCommand(args, replies);
+                    return true;
+
+                case "SET":
+                    // Not the public Set: it commits, and committing while holding key locks inverts the store's lock
+                    // order (writer lock, then stripes) and deadlocks concurrent writers. The batch commit in
+                    // OnRequestsParsed saves the write before the reply goes out.
+                    _StringHandler.HandleSetCommand(args, replies);
+                    return true;
+
+                case "DEL":
+                    long deleted = 0;
+                    for (int i = 1; i < args.Count; i++)
+                    {
+                        if (_Storage.TryRemove(args.String(i), out _)) deleted++;
+                    }
+                    replies.AppendInteger(deleted);
+                    return true;
+
+                case "EXISTS":
+                    long existing = 0;
+                    for (int i = 1; i < args.Count; i++)
+                    {
+                        if (Exists(args.String(i))) existing++;
+                    }
+                    replies.AppendInteger(existing);
+                    return true;
+
+                case "KEYS":
+                    string[] keys = Keys(args.Count > 1 ? args.String(1) : "*");
+                    replies.AppendArrayHeader(keys.Length);
+                    foreach (string key in keys) RespReplies.Bulk(replies, key);
+                    return true;
+
+                case "FLUSHDB":
+                    _Storage.Clear();
+                    RespReplies.Status(replies, "OK");
+                    return true;
+
+                case "FLUSHALL":
+                    _Router.ClearAll();
+                    RespReplies.Status(replies, "OK");
+                    return true;
+
+                case "RANDOMKEY":
+                    string? randomKey = _Storage.RandomKey();
+                    if (randomKey != null) RespReplies.Bulk(replies, randomKey);
+                    else replies.AppendNull();
+                    return true;
+
+                case "QUIT":
+                    RespReplies.Status(replies, "OK");
+                    if (activityInfo != null) activityInfo.CloseAfterReplies = true;
+                    return true;
+
+                case "SCAN": HandleScanCommand(args, replies); return true;
+
+                case "AUTH": _ConnectionHandler.HandleAuthCommand(args, clientGuid, replies); return true;
+                case "HELLO": _ConnectionHandler.HandleHelloCommand(args, clientGuid, replies); return true;
+                case "CLIENT": _ConnectionHandler.HandleClientCommand(args, clientGuid, replies); return true;
+                case "SELECT": _ConnectionHandler.HandleSelectCommand(args, clientGuid, replies); return true;
+                case "RESET": _ConnectionHandler.HandleResetCommand(clientGuid, replies); return true;
+
+                case "INFO": _ServerInfoHandler.HandleInfoCommand(args, replies); return true;
+                case "DBSIZE": _ServerInfoHandler.HandleDbsizeCommand(args, replies); return true;
+
+                case "CONFIG": _ServerHandler.HandleConfigCommand(args, replies); return true;
+                case "SENTINEL": _ServerHandler.HandleSentinelCommand(args, replies); return true;
+                case "CLUSTER": _ServerHandler.HandleClusterCommand(args, replies); return true;
+                case "SUBSCRIBE": _ServerHandler.HandleSubscribeCommand(args, clientGuid, replies); return true;
+                case "UNSUBSCRIBE": _ServerHandler.HandleUnsubscribeCommand(args, clientGuid, replies); return true;
+                case "PUBLISH": _ServerHandler.HandlePublishCommand(args, replies); return true;
+                case "COMMAND": _ServerHandler.HandleCommandCommand(args, replies); return true;
+                case "ROLE": _ServerHandler.HandleRoleCommand(args, replies); return true;
+                case "TIME": _ServerHandler.HandleTimeCommand(args, replies); return true;
+                case "MEMORY": _ServerHandler.HandleMemoryCommand(args, replies); return true;
+                case "MODULE": _ServerHandler.HandleModuleCommand(args, replies); return true;
+                case "LATENCY": _ServerHandler.HandleLatencyCommand(args, replies); return true;
+
+                case "ACL": _AclHandler.HandleAclCommand(args, activityInfo?.User, replies); return true;
+
+                case "TYPE": _KeyHandler.HandleTypeCommand(args, replies); return true;
+                case "TTL": _KeyHandler.HandleTtlCommand(args, replies); return true;
+                case "EXPIRE": _KeyHandler.HandleExpireCommand(args, replies); return true;
+                case "PERSIST": _KeyHandler.HandlePersistCommand(args, replies); return true;
+
+                case "MGET": _StringHandler.HandleMgetCommand(args, replies); return true;
+                case "MSET": _StringHandler.HandleMsetCommand(args, replies); return true;
+                case "INCR": _StringHandler.HandleIncrCommand(args, replies); return true;
+                case "INCRBY": _StringHandler.HandleIncrByCommand(args, replies); return true;
+                case "DECR": _StringHandler.HandleDecrCommand(args, replies); return true;
+                case "INCRBYFLOAT": _StringHandler.HandleIncrByFloatCommand(args, replies); return true;
+                case "STRLEN": _StringHandler.HandleStrlenCommand(args, replies); return true;
+                case "GETRANGE": _StringHandler.HandleGetrangeCommand(args, replies); return true;
+                case "APPEND": _StringHandler.HandleAppendCommand(args, replies); return true;
+                case "SETRANGE": _StringHandler.HandleSetrangeCommand(args, replies); return true;
+
+                case "HSET": _HashHandler.HandleHsetCommand(args, replies); return true;
+                case "HMSET": _HashHandler.HandleHmsetCommand(args, replies); return true;
+                case "HGET": _HashHandler.HandleHgetCommand(args, replies); return true;
+                case "HGETALL": _HashHandler.HandleHgetallCommand(args, replies); return true;
+                case "HDEL": _HashHandler.HandleHdelCommand(args, replies); return true;
+                case "HLEN": _HashHandler.HandleHlenCommand(args, replies); return true;
+                case "HSCAN": _HashHandler.HandleHscanCommand(args, replies); return true;
+                case "HEXISTS": _HashHandler.HandleHexistsCommand(args, replies); return true;
+
+                case "RPUSH": _ListHandler.HandleRpushCommand(args, replies); return true;
+                case "LPUSH": _ListHandler.HandleLpushCommand(args, replies); return true;
+                case "RPOP": _ListHandler.HandleRpopCommand(args, replies); return true;
+                case "LPOP": _ListHandler.HandleLpopCommand(args, replies); return true;
+                case "LRANGE": _ListHandler.HandleLrangeCommand(args, replies); return true;
+                case "LLEN": _ListHandler.HandleLlenCommand(args, replies); return true;
+
+                case "SADD": _SetHandler.HandleSaddCommand(args, replies); return true;
+                case "SREM": _SetHandler.HandleSremCommand(args, replies); return true;
+                case "SMEMBERS": _SetHandler.HandleSmembersCommand(args, replies); return true;
+                case "SISMEMBER": _SetHandler.HandleSismemberCommand(args, replies); return true;
+                case "SCARD": _SetHandler.HandleScardCommand(args, replies); return true;
+                case "SPOP": _SetHandler.HandleSpopCommand(args, replies); return true;
+                case "SRANDMEMBER": _SetHandler.HandleSrandmemberCommand(args, replies); return true;
+
+                case "ZADD": _SortedSetHandler.HandleZaddCommand(args, replies); return true;
+                case "ZREM": _SortedSetHandler.HandleZremCommand(args, replies); return true;
+                case "ZSCORE": _SortedSetHandler.HandleZscoreCommand(args, replies); return true;
+                case "ZCARD": _SortedSetHandler.HandleZcardCommand(args, replies); return true;
+                case "ZRANGE": _SortedSetHandler.HandleZrangeCommand(args, replies); return true;
+                case "ZINCRBY": _SortedSetHandler.HandleZincrbyCommand(args, replies); return true;
+
+                case "JSON.SET": _JsonHandler.HandleJsonSetCommand(args, replies); return true;
+                case "JSON.GET": _JsonHandler.HandleJsonGetCommand(args, replies); return true;
+                case "JSON.DEL": _JsonHandler.HandleJsonDelCommand(args, replies); return true;
+
+                case "XADD": _StreamHandler.HandleXaddCommand(args, replies); return true;
+                case "XRANGE": _StreamHandler.HandleXrangeCommand(args, replies); return true;
+                case "XLEN": _StreamHandler.HandleXlenCommand(args, replies); return true;
+                case "XDEL": _StreamHandler.HandleXdelCommand(args, replies); return true;
+                case "XINFO": _StreamHandler.HandleXinfoCommand(args, replies); return true;
+
+                default:
+                    return false;
             }
-
-            return replies.Length - before;
         }
 
-        private static int AppendReply(RespReplyBuffer replies, byte[] response)
+        // Copies the first bytes of the reply a command wrote (from replyStart) into head, for its telemetry outcome.
+        // Without values held by reference the written bytes are contiguous. A reference this command added means
+        // the reply carries a large value: not an error and not null, which a bulk marker conveys. Only a command after
+        // a large value earlier in the same batch reads through the (segmented) written sequence.
+        private static int ReadReplyHead(RespReplyBuffer replies, int replyStart, bool hadReferences, Span<byte> head)
         {
-            replies.AppendRaw(response);
-            return response.Length;
-        }
+            int available = replies.Length - replyStart;
+            if (available <= 0) return 0;
+            int length = Math.Min(available, head.Length);
 
-        private RespVersionEnum GetClientRespVersion(Guid clientGuid)
-        {
-            if (_ClientInfos.TryGetValue(clientGuid, out ClientInfo clientInfo))
+            if (!replies.HasReferences)
             {
-                return clientInfo.RespVersion;
+                replies.WrittenSpan.Slice(replyStart, length).CopyTo(head);
+                return length;
             }
-            return RespVersionEnum.RESP2; // Default to RESP2
-        }
 
-        private string FormatBooleanResponse(bool value, Guid clientGuid)
-        {
-            return RespFormatter.FormatBoolean(value, GetClientRespVersion(clientGuid));
-        }
+            if (!hadReferences)
+            {
+                head[0] = (byte)'$';
+                return 1;
+            }
 
-        private string FormatNullResponse(Guid clientGuid)
-        {
-            return RespFormatter.FormatNull(GetClientRespVersion(clientGuid));
+            System.Buffers.BuffersExtensions.CopyTo(replies.WrittenSequence.Slice(replyStart, length), head);
+            return length;
         }
 
         private static RespListenerSettings CreateListenerSettings(ServerSettings settings)
@@ -1029,20 +819,24 @@
         }
 
         // Redis's text: the name as sent (up to 128 characters) and, when there are any, the first arguments, up to
-        // 128 characters in all.
-        private static string UnknownCommandReply(string[] commandArgs)
+        // 128 characters in all. Only the bytes shown are decoded.
+        private static string UnknownCommandReply(CommandArguments args)
         {
-            string name = commandArgs[0].Length > 128 ? commandArgs[0].Substring(0, 128) : commandArgs[0];
-            StringBuilder args = new StringBuilder();
-            for (int i = 1; i < commandArgs.Length && args.Length < 128; i++)
+            string name = Latin1Prefix(args.Span(0), 128);
+            StringBuilder text = new StringBuilder();
+            for (int i = 1; i < args.Count && text.Length < 128; i++)
             {
-                int room = 128 - args.Length;
-                string arg = commandArgs[i].Length > room ? commandArgs[i].Substring(0, room) : commandArgs[i];
-                args.Append('\'').Append(arg).Append("' ");
+                int room = 128 - text.Length;
+                text.Append('\'').Append(Latin1Prefix(args.Span(i), room)).Append("' ");
             }
 
-            string suffix = commandArgs.Length > 1 ? ", with args beginning with: " + Sanitize(args.ToString()) : "";
+            string suffix = args.Count > 1 ? ", with args beginning with: " + Sanitize(text.ToString()) : "";
             return "-ERR unknown command '" + Sanitize(name) + "'" + suffix + "\r\n";
+        }
+
+        private static string Latin1Prefix(ReadOnlySpan<byte> bytes, int maxLength)
+        {
+            return Encoding.Latin1.GetString(bytes.Length > maxLength ? bytes.Slice(0, maxLength) : bytes);
         }
 
         // Error replies are one line: Redis replaces CR and LF in them with spaces.
@@ -1058,7 +852,7 @@
             return total;
         }
 
-        private static List<string> KeysOf(CommandInfo? info, string[] args)
+        private static List<string> KeysOf(CommandInfo? info, CommandArguments args)
         {
             List<string> keys = new List<string>(2);
             info?.AddKeys(args, keys);
@@ -1067,7 +861,7 @@
 
         // Redis's order: unknown command and wrong arity first (the switch reports unknown commands), then
         // authentication, then command permission, then key permission.
-        private static string? CheckAccess(CommandInfo? info, string[] args, List<string> keys, ClientInfo? client)
+        private static string? CheckAccess(CommandInfo? info, CommandArguments args, List<string> keys, ClientInfo? client)
         {
             // A connection with no state (it should not happen) is treated as unauthenticated.
             AclUser? user = client?.User;
@@ -1076,7 +870,7 @@
             // dispatch switch without a CommandTable entry can never bypass authentication or permissions.
             if (info == null) return UnknownCommandReply(args);
 
-            if (!info.AcceptsArgumentCount(args.Length))
+            if (!info.AcceptsArgumentCount(args.Count))
             {
                 if (info.Name == "auth") RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeInvalidArguments);
                 return $"-ERR wrong number of arguments for '{info.Name}' command\r\n";
@@ -1107,34 +901,57 @@
             return null;
         }
 
-        private string HandleScanCommand(string[] commandArgs)
+        private void HandleScanCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length < 2) return "-ERR wrong number of arguments for 'scan' command\r\n";
-            if (!ulong.TryParse(commandArgs[1], out ulong cursor)) return "-ERR invalid cursor\r\n";
+            if (args.Count < 2)
+            {
+                RespReplies.WrongArguments(replies, "scan");
+                return;
+            }
+
+            if (!ulong.TryParse(args.String(1), out ulong cursor))
+            {
+                RespReplies.Error(replies, "ERR invalid cursor");
+                return;
+            }
 
             string? pattern = null;
             string? type = null;
             int count = 10;
-            for (int i = 2; i < commandArgs.Length; i++)
+            for (int i = 2; i < args.Count; i++)
             {
-                string option = commandArgs[i].ToUpperInvariant();
-                if (i + 1 >= commandArgs.Length) return "-ERR syntax error\r\n";
-                if (option == "MATCH")
+                if (i + 1 >= args.Count)
                 {
-                    pattern = commandArgs[++i];
+                    RespReplies.Error(replies, RespReplies.SyntaxError);
+                    return;
                 }
-                else if (option == "COUNT")
+
+                if (args.Is(i, "MATCH"))
                 {
-                    if (!int.TryParse(commandArgs[++i], out count)) return "-ERR value is not an integer or out of range\r\n";
-                    if (count < 1) return "-ERR syntax error\r\n";
+                    pattern = args.String(++i);
                 }
-                else if (option == "TYPE")
+                else if (args.Is(i, "COUNT"))
                 {
-                    type = commandArgs[++i].ToLowerInvariant();
+                    if (!args.TryGetInt32(++i, out count))
+                    {
+                        RespReplies.Error(replies, RespReplies.NotInteger);
+                        return;
+                    }
+
+                    if (count < 1)
+                    {
+                        RespReplies.Error(replies, RespReplies.SyntaxError);
+                        return;
+                    }
+                }
+                else if (args.Is(i, "TYPE"))
+                {
+                    type = args.String(++i).ToLowerInvariant();
                 }
                 else
                 {
-                    return "-ERR syntax error\r\n";
+                    RespReplies.Error(replies, RespReplies.SyntaxError);
+                    return;
                 }
             }
 
@@ -1147,12 +964,8 @@
                 keys.Add(key);
             }
 
-            string next = page.NextCursor.ToString();
-            StringBuilder sb = new StringBuilder();
-            sb.Append("*2\r\n$").Append(next.Length).Append("\r\n").Append(next).Append("\r\n");
-            sb.Append('*').Append(keys.Count).Append("\r\n");
-            foreach (string key in keys) sb.Append('$').Append(key.Length).Append("\r\n").Append(key).Append("\r\n");
-            return sb.ToString();
+            RespReplies.ScanHeader(replies, page.NextCursor, keys.Count);
+            foreach (string key in keys) RespReplies.Bulk(replies, key);
         }
 
         private static string? TypeName(RedisValueType? type)
@@ -1194,6 +1007,8 @@
                 return Environment.OSVersion.Platform.ToString();
             }
         }
+
+        #endregion
 
 #pragma warning restore CS8602 // Dereference of a possibly null reference.
 #pragma warning restore CS8600 // Converting null literal or possible null value to non-nullable type.

@@ -49,39 +49,39 @@ namespace Test.Shared.Suites
                 Cases.Sync(SuiteId, "sadd-counts-new", "SAdd returns the number of newly added members", () =>
                 {
                     SetValue s = new SetValue();
-                    Check.Equal(3, s.SAdd("a", "b", "c"));
+                    Check.Equal(3, s.SAdd(Latin1.All("a", "b", "c")));
                     Check.Equal(3, s.SCard());
                 }),
 
                 Cases.Sync(SuiteId, "sadd-ignores-duplicates", "SAdd does not count duplicates already present", () =>
                 {
                     SetValue s = new SetValue();
-                    s.SAdd("a", "b");
-                    Check.Equal(1, s.SAdd("b", "c"));
+                    s.SAdd(Latin1.All("a", "b"));
+                    Check.Equal(1, s.SAdd(Latin1.All("b", "c")));
                     Check.Equal(3, s.SCard());
                 }),
 
                 Cases.Sync(SuiteId, "sismember", "SIsMember reflects membership", () =>
                 {
                     SetValue s = new SetValue();
-                    s.SAdd("a");
-                    Check.True(s.SIsMember("a"));
-                    Check.False(s.SIsMember("z"));
+                    s.SAdd(Latin1.All("a"));
+                    Check.True(s.SIsMember(Latin1.Bytes("a")));
+                    Check.False(s.SIsMember(Latin1.Bytes("z")));
                 }),
 
                 Cases.Sync(SuiteId, "srem", "SRem removes members and counts removals", () =>
                 {
                     SetValue s = new SetValue();
-                    s.SAdd("a", "b", "c");
-                    Check.Equal(2, s.SRem("a", "b", "missing"));
+                    s.SAdd(Latin1.All("a", "b", "c"));
+                    Check.Equal(2, s.SRem(Latin1.All("a", "b", "missing")));
                     Check.Equal(1, s.SCard());
                 }),
 
                 Cases.Sync(SuiteId, "smembers", "SMembers returns all unique members", () =>
                 {
                     SetValue s = new SetValue();
-                    s.SAdd("a", "b", "c");
-                    string[] members = s.SMembers();
+                    s.SAdd(Latin1.All("a", "b", "c"));
+                    string[] members = Latin1.Texts(s.SMembers());
                     Check.Equal(3, members.Length);
                     Check.True(members.OrderBy(x => x).SequenceEqual(new[] { "a", "b", "c" }));
                 }),
@@ -89,8 +89,8 @@ namespace Test.Shared.Suites
                 Cases.Sync(SuiteId, "spop", "SPop removes and returns a member, shrinking the set", () =>
                 {
                     SetValue s = new SetValue();
-                    s.SAdd("only");
-                    Check.Equal("only", s.SPop());
+                    s.SAdd(Latin1.All("only"));
+                    Check.Equal("only", Latin1.Text(s.SPop()));
                     Check.Equal(0, s.SCard());
                 }),
 
@@ -102,10 +102,10 @@ namespace Test.Shared.Suites
                 Cases.Sync(SuiteId, "srandmember", "SRandMember returns up to count existing members", () =>
                 {
                     SetValue s = new SetValue();
-                    s.SAdd("a", "b", "c");
-                    string[] r = s.SRandMember(2);
+                    s.SAdd(Latin1.All("a", "b", "c"));
+                    string[] r = Latin1.Texts(s.SRandMember(2));
                     Check.Equal(2, r.Length);
-                    foreach (string m in r) Check.True(s.SIsMember(m));
+                    foreach (string m in r) Check.True(s.SIsMember(Latin1.Bytes(m)));
                     Check.Equal(3, s.SCard(), "SRandMember must not remove members");
                 }),
 
@@ -117,7 +117,7 @@ namespace Test.Shared.Suites
                 Cases.Sync(SuiteId, "srandmember-negative-throws", "SRandMember with a negative count throws", () =>
                 {
                     SetValue s = new SetValue();
-                    s.SAdd("a");
+                    s.SAdd(Latin1.All("a"));
                     Check.Throws<ArgumentException>(() => s.SRandMember(-1));
                 })
             };

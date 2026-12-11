@@ -38,7 +38,7 @@ namespace Redish.Server.Telemetry
             "DBSIZE", "EXPIRE", "PERSIST", "HSCAN", "HEXISTS", "RPUSH", "LPUSH", "RPOP", "LPOP", "LRANGE", "LLEN",
             "SADD", "SREM", "SMEMBERS", "SISMEMBER", "SCARD", "SPOP", "SRANDMEMBER", "ZADD", "ZREM", "ZSCORE",
             "ZCARD", "ZRANGE", "ZINCRBY", "JSON.SET", "JSON.GET", "JSON.DEL", "XADD", "XRANGE", "XLEN", "XDEL", "XINFO",
-            "QUIT", "RESET", "FLUSHALL", "RANDOMKEY"
+            "QUIT", "RESET", "FLUSHALL", "RANDOMKEY", "APPEND", "SETRANGE"
         };
 
         private static readonly HashSet<string> _LookupOperations = new HashSet<string>(StringComparer.Ordinal)
@@ -296,15 +296,19 @@ namespace Redish.Server.Telemetry
             }
         }
 
-        internal static void RecordLookup(string operation, string response)
+        /// <summary>
+        /// Records a keyspace hit or miss for a lookup command (GET, HGET, JSON.GET, ZSCORE) from the start of its reply:
+        /// a null reply is a miss, an error is neither, anything else a hit.
+        /// </summary>
+        /// <param name="operation">The normalized operation.</param>
+        /// <param name="replyHead">The first bytes of the command's reply.</param>
+        internal static void RecordLookup(string operation, ReadOnlySpan<byte> replyHead)
         {
             try
             {
-                if (!_LookupOperations.Contains(operation) || string.IsNullOrEmpty(response) || response[0] == '-') return;
+                if (!_LookupOperations.Contains(operation) || replyHead.Length == 0 || replyHead[0] == (byte)'-') return;
 
-                bool miss = response.StartsWith("$-1", StringComparison.Ordinal)
-                    || response.StartsWith("_\r\n", StringComparison.Ordinal)
-                    || response.StartsWith("*-1", StringComparison.Ordinal);
+                bool miss = replyHead.StartsWith("$-1"u8) || replyHead.StartsWith("_\r\n"u8) || replyHead.StartsWith("*-1"u8);
 
                 _KeyspaceLookups.Add(1, new TagList
                 {
@@ -315,14 +319,25 @@ namespace Redish.Server.Telemetry
             catch { }
         }
 
-        internal static string? ErrorReplyCode(string response)
+        /// <summary>
+        /// Gets the bounded error code of an error reply from the start of the reply: the word after the dash when it
+        /// is a known code, otherwise <c>OTHER</c>; null when the reply is not an error.
+        /// </summary>
+        /// <param name="replyHead">The first bytes of the command's reply.</param>
+        /// <returns>The code, or null.</returns>
+        internal static string? ErrorReplyCode(ReadOnlySpan<byte> replyHead)
         {
-            if (string.IsNullOrEmpty(response) || response[0] != '-') return null;
+            if (replyHead.Length == 0 || replyHead[0] != (byte)'-') return null;
 
             int end = 1;
-            while (end < response.Length && response[end] != ' ' && response[end] != '\r') end++;
-            string code = response.Substring(1, end - 1);
-            return _KnownErrorCodes.Contains(code) ? code : "OTHER";
+            while (end < replyHead.Length && replyHead[end] != (byte)' ' && replyHead[end] != (byte)'\r') end++;
+            ReadOnlySpan<byte> code = replyHead.Slice(1, end - 1);
+            foreach (string known in _KnownErrorCodes)
+            {
+                if (code.Length == known.Length && AsciiEquals(code, known)) return known;
+            }
+
+            return "OTHER";
         }
 
         internal static void ResponseFailed(string errorType)
@@ -436,6 +451,16 @@ namespace Redish.Server.Telemetry
 
 
         #region Private-Methods
+
+        private static bool AsciiEquals(ReadOnlySpan<byte> bytes, string text)
+        {
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                if (bytes[i] != text[i]) return false;
+            }
+
+            return true;
+        }
 
         private static double Seconds(long startTimestamp, long endTimestamp)
         {

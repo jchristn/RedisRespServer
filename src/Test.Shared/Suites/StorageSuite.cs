@@ -46,8 +46,8 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        Check.True(s.TryAdd("k", new StringValue("v")));
-                        Check.False(s.TryAdd("k", new StringValue("v2")));
+                        Check.True(s.TryAdd("k", new StringValue(Latin1.Bytes("v"))));
+                        Check.False(s.TryAdd("k", new StringValue(Latin1.Bytes("v2"))));
                         Check.Equal(1, s.Count);
                     }
                 }),
@@ -56,10 +56,10 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["k"] = new StringValue("v");
+                        s["k"] = new StringValue(Latin1.Bytes("v"));
                         RedisValue got = s["k"];
                         Check.NotNull(got);
-                        Check.Equal("v", ((StringValue)got).Data);
+                        Check.Equal("v", Latin1.Text(((StringValue)got).Data));
                         Check.Null(s["missing"]);
                     }
                 }),
@@ -76,9 +76,9 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["k"] = new StringValue("v");
+                        s["k"] = new StringValue(Latin1.Bytes("v"));
                         Check.True(s.TryGetValue("k", out RedisValue v));
-                        Check.Equal("v", ((StringValue)v).Data);
+                        Check.Equal("v", Latin1.Text(((StringValue)v).Data));
                         Check.False(s.TryGetValue("nope", out RedisValue _));
                     }
                 }),
@@ -87,9 +87,9 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["str"] = new StringValue("v");
+                        s["str"] = new StringValue(Latin1.Bytes("v"));
                         Check.True(s.TryGetValue("str", out StringValue sv));
-                        Check.Equal("v", sv.Data);
+                        Check.Equal("v", Latin1.Text(sv.Data));
                         Check.False(s.TryGetValue("str", out HashValue _), "A string must not be returned as a hash");
                     }
                 }),
@@ -98,9 +98,9 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["k"] = new StringValue("v");
+                        s["k"] = new StringValue(Latin1.Bytes("v"));
                         Check.True(s.TryRemove("k", out RedisValue removed));
-                        Check.Equal("v", ((StringValue)removed).Data);
+                        Check.Equal("v", Latin1.Text(((StringValue)removed).Data));
                         Check.False(s.TryRemove("k", out RedisValue _));
                         Check.Equal(0, s.Count);
                     }
@@ -110,12 +110,12 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        StringValue original = new StringValue("v1");
+                        StringValue original = new StringValue(Latin1.Bytes("v1"));
                         s["k"] = original;
-                        StringValue replacement = new StringValue("v2");
+                        StringValue replacement = new StringValue(Latin1.Bytes("v2"));
                         Check.True(s.TryUpdate("k", replacement, original));
-                        Check.Equal("v2", ((StringValue)s["k"]).Data);
-                        Check.False(s.TryUpdate("k", new StringValue("v3"), new StringValue("not-current")));
+                        Check.Equal("v2", Latin1.Text(((StringValue)s["k"]).Data));
+                        Check.False(s.TryUpdate("k", new StringValue(Latin1.Bytes("v3")), new StringValue(Latin1.Bytes("not-current"))));
                     }
                 }),
 
@@ -123,8 +123,8 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["a"] = new StringValue("1");
-                        s["b"] = new StringValue("2");
+                        s["a"] = new StringValue(Latin1.Bytes("1"));
+                        s["b"] = new StringValue(Latin1.Bytes("2"));
                         List<string> keys = s.GetAllKeys().OrderBy(x => x).ToList();
                         Check.SequenceEqual(new[] { "a", "b" }, keys);
                     }
@@ -134,8 +134,8 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["a"] = new StringValue("1");
-                        s["b"] = new StringValue("2");
+                        s["a"] = new StringValue(Latin1.Bytes("1"));
+                        s["b"] = new StringValue(Latin1.Bytes("2"));
                         s.Clear();
                         Check.Equal(0, s.Count);
                     }
@@ -145,8 +145,8 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["a"] = new StringValue("1");
-                        s["b"] = new StringValue("2");
+                        s["a"] = new StringValue(Latin1.Bytes("1"));
+                        s["b"] = new StringValue(Latin1.Bytes("2"));
                         Check.True(s.Exists("a"));
                         Check.False(s.Exists("z"));
                         Check.Equal(2, s.Exists("a", "b", "z"));
@@ -157,7 +157,7 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["str"] = new StringValue("1");
+                        s["str"] = new StringValue(Latin1.Bytes("1"));
                         s["hash"] = new HashValue();
                         Check.Equal(RedisValueType.String, s.GetType("str"));
                         Check.Equal(RedisValueType.Hash, s.GetType("hash"));
@@ -169,9 +169,9 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["a"] = new StringValue("1");
-                        s["b"] = new StringValue("2");
-                        s["c"] = new StringValue("3");
+                        s["a"] = new StringValue(Latin1.Bytes("1"));
+                        s["b"] = new StringValue(Latin1.Bytes("2"));
+                        s["c"] = new StringValue(Latin1.Bytes("3"));
                         Check.Equal(2, s.Del("a", "b", "missing"));
                         Check.Equal(1, s.Count);
                     }
@@ -181,7 +181,7 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["k"] = new StringValue("v");
+                        s["k"] = new StringValue(Latin1.Bytes("v"));
                         Check.Equal(-1, s.Ttl("k"), "no expiration yet");
                         Check.True(s.Expire("k", 60));
                         int ttl = s.Ttl("k");
@@ -211,7 +211,7 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        StringValue v = new StringValue("v");
+                        StringValue v = new StringValue(Latin1.Bytes("v"));
                         v.ExpiresAt = DateTime.UtcNow.AddSeconds(-5);
                         s["k"] = v;
                         Check.False(s.TryGetValue("k", out RedisValue _));
@@ -224,10 +224,10 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["old"] = new StringValue("v");
+                        s["old"] = new StringValue(Latin1.Bytes("v"));
                         Check.True(s.Rename("old", "new"));
                         Check.False(s.Exists("old"));
-                        Check.Equal("v", ((StringValue)s["new"]).Data);
+                        Check.Equal("v", Latin1.Text(((StringValue)s["new"]).Data));
                     }
                 }),
 
@@ -243,11 +243,11 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["old"] = new StringValue("v");
-                        s["taken"] = new StringValue("other");
+                        s["old"] = new StringValue(Latin1.Bytes("v"));
+                        s["taken"] = new StringValue(Latin1.Bytes("other"));
                         Check.False(s.RenameNx("old", "taken"));
                         Check.True(s.RenameNx("old", "fresh"));
-                        Check.Equal("v", ((StringValue)s["fresh"]).Data);
+                        Check.Equal("v", Latin1.Text(((StringValue)s["fresh"]).Data));
                     }
                 }),
 
@@ -263,7 +263,7 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["a"] = new StringValue("1");
+                        s["a"] = new StringValue(Latin1.Bytes("1"));
                         Check.Equal("a", s.RandomKey());
                     }
                 }),
@@ -272,9 +272,9 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["user:1"] = new StringValue("a");
-                        s["user:2"] = new StringValue("b");
-                        s["other"] = new StringValue("c");
+                        s["user:1"] = new StringValue(Latin1.Bytes("a"));
+                        s["user:2"] = new StringValue(Latin1.Bytes("b"));
+                        s["other"] = new StringValue(Latin1.Bytes("c"));
                         List<string> matched = s.GetKeysByPattern("user:*").OrderBy(x => x).ToList();
                         Check.SequenceEqual(new[] { "user:1", "user:2" }, matched);
                     }
@@ -284,8 +284,8 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s["user:1"] = new StringValue("a");
-                        s["user:12"] = new StringValue("b");
+                        s["user:1"] = new StringValue(Latin1.Bytes("a"));
+                        s["user:12"] = new StringValue(Latin1.Bytes("b"));
                         List<string> matched = s.GetKeysByPattern("user:?").ToList();
                         Check.SequenceEqual(new[] { "user:1" }, matched);
                     }
@@ -295,10 +295,10 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        RedisValue created = s.GetOrAdd("k", _ => new StringValue("new"));
-                        Check.Equal("new", ((StringValue)created).Data);
-                        RedisValue existing = s.GetOrAdd("k", _ => new StringValue("other"));
-                        Check.Equal("new", ((StringValue)existing).Data);
+                        RedisValue created = s.GetOrAdd("k", _ => new StringValue(Latin1.Bytes("new")));
+                        Check.Equal("new", Latin1.Text(((StringValue)created).Data));
+                        RedisValue existing = s.GetOrAdd("k", _ => new StringValue(Latin1.Bytes("other")));
+                        Check.Equal("new", Latin1.Text(((StringValue)existing).Data));
                     }
                 }),
 
@@ -306,10 +306,10 @@ namespace Test.Shared.Suites
                 {
                     using (DictionaryStorage s = new DictionaryStorage())
                     {
-                        s.AddOrUpdate("k", new StringValue("init"), (key, existing) => new StringValue("updated"));
-                        Check.Equal("init", ((StringValue)s["k"]).Data);
-                        s.AddOrUpdate("k", new StringValue("init"), (key, existing) => new StringValue("updated"));
-                        Check.Equal("updated", ((StringValue)s["k"]).Data);
+                        s.AddOrUpdate("k", new StringValue(Latin1.Bytes("init")), (key, existing) => new StringValue(Latin1.Bytes("updated")));
+                        Check.Equal("init", Latin1.Text(((StringValue)s["k"]).Data));
+                        s.AddOrUpdate("k", new StringValue(Latin1.Bytes("init")), (key, existing) => new StringValue(Latin1.Bytes("updated")));
+                        Check.Equal("updated", Latin1.Text(((StringValue)s["k"]).Data));
                     }
                 })
             };

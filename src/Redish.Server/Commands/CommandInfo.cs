@@ -160,9 +160,9 @@ namespace Redish.Server.Commands
         /// </summary>
         /// <param name="args">The request: the command name followed by its arguments.</param>
         /// <param name="keys">The list to add the keys to.</param>
-        public void AddKeys(string[] args, List<string> keys)
+        public void AddKeys(IReadOnlyList<string> args, List<string> keys)
         {
-            int argumentCount = args.Length;
+            int argumentCount = args.Count;
             if (FirstKey <= 0 || FirstKey >= argumentCount) return;
 
             int last = LastKey < 0 ? argumentCount + LastKey : LastKey;

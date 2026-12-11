@@ -1,316 +1,246 @@
 namespace Redish.Server.Handlers
 {
     using System;
-    using System.Collections.Concurrent;
-    using System.Linq;
-    using System.Text;
     using RedisResp;
+    using Redish.Server.Commands;
     using Redish.Server.Models;
     using Redish.Server.Storage;
+    using Redish.Server.Utilities;
     using SyslogLogging;
 
     /// <summary>
-    /// Handles Redis Set data type commands including SADD, SREM, SMEMBERS, SISMEMBER, SCARD, SPOP, and SRANDMEMBER.
+    /// Handles Redis set commands (SADD, SREM, SMEMBERS, SISMEMBER, SCARD, SPOP, SRANDMEMBER). Members are byte arrays
+    /// compared by content.
     /// </summary>
-    /// <remarks>
-    /// This class provides implementations for all Redis Set operations, managing the storage and retrieval
-    /// of set values with proper error handling and RESP protocol formatting.
-    /// </remarks>
     public class SetHandler
     {
+
+        #region Public-Members
+
+        #endregion
+
+
+        #region Private-Members
+
         private readonly StorageBase _Storage;
         private readonly LoggingModule _Logging;
+
+        #endregion
+
+
+        #region Constructors-and-Factories
 
         /// <summary>
         /// Initializes a new instance of the <see cref="SetHandler"/> class.
         /// </summary>
-        /// <param name="logging">The logging instance for operation tracking.</param>
-        /// <param name="storage">The storage instance for Redis values.</param>
-        /// <exception cref="ArgumentNullException">Thrown when storage or logging is null.</exception>
+        /// <param name="logging">The logging module.</param>
+        /// <param name="storage">The storage the commands act on.</param>
+        /// <exception cref="ArgumentNullException">Thrown when an argument is null.</exception>
         public SetHandler(LoggingModule logging, StorageBase storage)
         {
             _Logging = logging ?? throw new ArgumentNullException(nameof(logging));
             _Storage = storage ?? throw new ArgumentNullException(nameof(storage));
         }
 
+        #endregion
+
+
+        #region Public-Methods
+
         /// <summary>
-        /// Handles the SADD command to add members to a set.
+        /// SADD key member [member ...]: the number added.
         /// </summary>
-        /// <param name="commandArgs">The command arguments including the key and values to add.</param>
-        /// <returns>A RESP-formatted response indicating the number of members added.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleSaddCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleSaddCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
+            if (args.Count < 3)
+            {
+                RespReplies.WrongArguments(replies, "sadd");
+                return;
+            }
 
-            if (commandArgs.Length < 3)
-                return "-ERR wrong number of arguments for 'sadd' command\r\n";
-
-            string key = commandArgs[1];
-            string[] values = commandArgs.Skip(2).ToArray();
-            
+            string key = args.String(1);
             SetValue setValue;
             if (_Storage.TryGetValue(key, out RedisValue existingValue) && !existingValue.IsExpired)
             {
-                if (existingValue is SetValue existing)
-                    setValue = existing;
-                else
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+                if (!(existingValue is SetValue existing))
+                {
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
+                }
+
+                setValue = existing;
             }
             else
             {
                 setValue = new SetValue();
-                _Storage.AddOrUpdate(key, setValue, (k, v) => setValue);
+                SetValue created = setValue;
+                _Storage.AddOrUpdate(key, created, (k, v) => created);
             }
 
-            int added = setValue.SAdd(values);
-            return $":{added}\r\n";
+            replies.AppendInteger(setValue.SAdd(Values(args, 2)));
         }
 
         /// <summary>
-        /// Handles the SREM command to remove members from a set.
+        /// SREM key member [member ...]: the number removed.
         /// </summary>
-        /// <param name="commandArgs">The command arguments including the key and values to remove.</param>
-        /// <returns>A RESP-formatted response indicating the number of members removed.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleSremCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleSremCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
-
-            if (commandArgs.Length < 3)
-                return "-ERR wrong number of arguments for 'srem' command\r\n";
-
-            string key = commandArgs[1];
-            string[] values = commandArgs.Skip(2).ToArray();
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
+            if (args.Count < 3)
             {
-                if (value is SetValue setValue)
-                {
-                    int removed = setValue.SRem(values);
-                    return $":{removed}\r\n";
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+                RespReplies.WrongArguments(replies, "srem");
+                return;
             }
-            else
-            {
-                return ":0\r\n";
-            }
+
+            SetValue? setValue = Find(args, replies, out bool failed);
+            if (failed) return;
+            replies.AppendInteger(setValue == null ? 0 : setValue.SRem(Values(args, 2)));
         }
 
         /// <summary>
-        /// Handles the SMEMBERS command to get all members of a set.
+        /// SMEMBERS key: every member.
         /// </summary>
-        /// <param name="commandArgs">The command arguments including the key.</param>
-        /// <returns>A RESP-formatted array of all set members.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleSmembersCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleSmembersCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
-
-            if (commandArgs.Length != 2)
-                return "-ERR wrong number of arguments for 'smembers' command\r\n";
-
-            string key = commandArgs[1];
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
+            if (args.Count != 2)
             {
-                if (value is SetValue setValue)
-                {
-                    string[] members = setValue.SMembers();
-                    StringBuilder response = new StringBuilder();
-                    response.Append($"*{members.Length}\r\n");
-                    foreach (string member in members)
-                    {
-                        response.Append($"${member.Length}\r\n{member}\r\n");
-                    }
-                    return response.ToString();
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+                RespReplies.WrongArguments(replies, "smembers");
+                return;
             }
-            else
+
+            SetValue? setValue = Find(args, replies, out bool failed);
+            if (failed) return;
+            if (setValue == null)
             {
-                return "*0\r\n";
+                replies.AppendArrayHeader(0);
+                return;
             }
+
+            byte[][] members = setValue.SMembers();
+            replies.AppendArrayHeader(members.Length);
+            foreach (byte[] member in members) replies.AppendBulk(member);
         }
 
         /// <summary>
-        /// Handles the SISMEMBER command to check if a value is a member of a set.
+        /// SISMEMBER key member: 1 or 0.
         /// </summary>
-        /// <param name="commandArgs">The command arguments including the key and member to check.</param>
-        /// <returns>A RESP-formatted response indicating 1 if member exists, 0 otherwise.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleSismemberCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleSismemberCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
-
-            if (commandArgs.Length != 3)
-                return "-ERR wrong number of arguments for 'sismember' command\r\n";
-
-            string key = commandArgs[1];
-            string member = commandArgs[2];
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
+            if (args.Count != 3)
             {
-                if (value is SetValue setValue)
-                {
-                    bool exists = setValue.SIsMember(member);
-                    return $":{(exists ? 1 : 0)}\r\n";
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+                RespReplies.WrongArguments(replies, "sismember");
+                return;
             }
-            else
-            {
-                return ":0\r\n";
-            }
+
+            SetValue? setValue = Find(args, replies, out bool failed);
+            if (failed) return;
+            replies.AppendInteger(setValue != null && setValue.SIsMember(args.Bytes(2)) ? 1 : 0);
         }
 
         /// <summary>
-        /// Handles the SCARD command to get the cardinality (number of elements) of a set.
+        /// SCARD key: the number of members.
         /// </summary>
-        /// <param name="commandArgs">The command arguments including the key.</param>
-        /// <returns>A RESP-formatted response with the number of elements in the set.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleScardCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleScardCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
-
-            if (commandArgs.Length != 2)
-                return "-ERR wrong number of arguments for 'scard' command\r\n";
-
-            string key = commandArgs[1];
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
+            if (args.Count != 2)
             {
-                if (value is SetValue setValue)
-                {
-                    int count = setValue.SCard();
-                    return $":{count}\r\n";
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+                RespReplies.WrongArguments(replies, "scard");
+                return;
             }
-            else
-            {
-                return ":0\r\n";
-            }
+
+            SetValue? setValue = Find(args, replies, out bool failed);
+            if (failed) return;
+            replies.AppendInteger(setValue?.SCard() ?? 0);
         }
 
         /// <summary>
-        /// Handles the SPOP command to remove and return a random member from a set.
+        /// SPOP key: a removed member, or a null bulk string.
         /// </summary>
-        /// <param name="commandArgs">The command arguments including the key.</param>
-        /// <returns>A RESP-formatted response with the removed member, or nil if empty.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleSpopCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleSpopCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
-
-            if (commandArgs.Length != 2)
-                return "-ERR wrong number of arguments for 'spop' command\r\n";
-
-            string key = commandArgs[1];
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
+            if (args.Count != 2)
             {
-                if (value is SetValue setValue)
-                {
-                    string? popped = setValue.SPop();
-                    if (popped == null)
-                    {
-                        return "$-1\r\n";
-                    }
-                    return $"${popped.Length}\r\n{popped}\r\n";
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+                RespReplies.WrongArguments(replies, "spop");
+                return;
             }
-            else
-            {
-                return "$-1\r\n";
-            }
+
+            SetValue? setValue = Find(args, replies, out bool failed);
+            if (failed) return;
+            byte[]? popped = setValue?.SPop();
+            if (popped != null) replies.AppendBulk(popped);
+            else replies.AppendNullBulk();
         }
 
         /// <summary>
-        /// Handles the SRANDMEMBER command to get random members from a set.
+        /// SRANDMEMBER key [count]: one random member (or null), or with a count an array of up to count members.
         /// </summary>
-        /// <param name="commandArgs">The command arguments including the key and optional count.</param>
-        /// <returns>A RESP-formatted response with random members from the set.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleSrandmemberCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleSrandmemberCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
+            if (args.Count < 2 || args.Count > 3)
+            {
+                RespReplies.WrongArguments(replies, "srandmember");
+                return;
+            }
 
-            if (commandArgs.Length < 2 || commandArgs.Length > 3)
-                return "-ERR wrong number of arguments for 'srandmember' command\r\n";
-
-            string key = commandArgs[1];
             int count = 1;
-            if (commandArgs.Length == 3 && !int.TryParse(commandArgs[2], out count))
-                return "-ERR value is not an integer or out of range\r\n";
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
+            if (args.Count == 3 && !args.TryGetInt32(2, out count))
             {
-                if (value is SetValue setValue)
-                {
-                    string[] members = setValue.SRandMember(count);
-                    if (commandArgs.Length == 2)
-                    {
-                        // Single member
-                        if (members.Length == 0)
-                        {
-                            return "$-1\r\n";
-                        }
-                        return $"${members[0].Length}\r\n{members[0]}\r\n";
-                    }
-                    else
-                    {
-                        // Multiple members
-                        StringBuilder response = new StringBuilder();
-                        response.Append($"*{members.Length}\r\n");
-                        foreach (string member in members)
-                        {
-                            response.Append($"${member.Length}\r\n{member}\r\n");
-                        }
-                        return response.ToString();
-                    }
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+                RespReplies.Error(replies, RespReplies.NotInteger);
+                return;
             }
-            else
+
+            SetValue? setValue = Find(args, replies, out bool failed);
+            if (failed) return;
+
+            byte[][] members = setValue == null ? Array.Empty<byte[]>() : setValue.SRandMember(count);
+            if (args.Count == 2)
             {
-                if (commandArgs.Length == 2)
-                {
-                    return "$-1\r\n";
-                }
-                else
-                {
-                    return "*0\r\n";
-                }
+                if (members.Length == 0) replies.AppendNullBulk();
+                else replies.AppendBulk(members[0]);
+                return;
             }
+
+            replies.AppendArrayHeader(members.Length);
+            foreach (byte[] member in members) replies.AppendBulk(member);
         }
+
+        #endregion
+
+
+        #region Private-Methods
+
+        private SetValue? Find(CommandArguments args, RespReplyBuffer replies, out bool failed)
+        {
+            failed = false;
+            if (!_Storage.TryGetValue(args.String(1), out RedisValue value) || value.IsExpired) return null;
+            if (value is SetValue setValue) return setValue;
+
+            RespReplies.Error(replies, RespReplies.WrongType);
+            failed = true;
+            return null;
+        }
+
+        private static byte[][] Values(CommandArguments args, int first)
+        {
+            byte[][] values = new byte[args.Count - first][];
+            for (int i = first; i < args.Count; i++) values[i - first] = args.Bytes(i);
+            return values;
+        }
+
+        #endregion
+
     }
 }

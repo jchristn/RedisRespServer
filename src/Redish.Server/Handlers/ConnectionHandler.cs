@@ -5,9 +5,11 @@ namespace Redish.Server.Handlers
     using System.Collections.Generic;
     using System.Text;
     using RedisResp;
+    using Redish.Server.Commands;
     using Redish.Server.Security;
     using Redish.Server.Settings;
     using Redish.Server.Telemetry;
+    using Redish.Server.Utilities;
     using SyslogLogging;
 
     using ClientInfo = Models.ClientInfo;
@@ -73,23 +75,77 @@ namespace Redish.Server.Handlers
         /// </remarks>
         /// <param name="commandArgs">The command name followed by its arguments.</param>
         /// <param name="clientGuid">The GUID of the client that issued the command.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleAuthCommand(string[] commandArgs, Guid clientGuid)
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleAuthCommand(CommandArguments commandArgs, Guid clientGuid, RespReplyBuffer replies)
         {
-            if (commandArgs.Length < 2)
+            RespReplies.Raw(replies, AuthReply(commandArgs, clientGuid));
+        }
+
+        /// <summary>
+        /// Handles the RESET command: authenticates the connection as it was when it connected (unauthenticated when
+        /// <c>default</c> needs a password), and resets its database, protocol, and name.
+        /// </summary>
+        /// <param name="clientGuid">The GUID of the client that issued the command.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleResetCommand(Guid clientGuid, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, ResetReply(clientGuid));
+        }
+
+        /// <summary>
+        /// Handles the CLIENT command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="clientGuid">The GUID of the client that issued the command.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleClientCommand(CommandArguments commandArgs, Guid clientGuid, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, ClientReply(commandArgs, clientGuid));
+        }
+
+        /// <summary>
+        /// Handles the HELLO command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="clientGuid">The GUID of the client that issued the command.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleHelloCommand(CommandArguments commandArgs, Guid clientGuid, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, HelloReply(commandArgs, clientGuid));
+        }
+
+        /// <summary>
+        /// Handles the SELECT command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="clientGuid">The GUID of the client that issued the command.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleSelectCommand(CommandArguments commandArgs, Guid clientGuid, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, SelectReply(commandArgs, clientGuid));
+        }
+
+        #endregion
+
+
+        #region Private-Methods
+
+        private string AuthReply(CommandArguments commandArgs, Guid clientGuid)
+        {
+            if (commandArgs.Count < 2)
             {
                 RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeInvalidArguments);
                 return "-ERR wrong number of arguments for 'auth' command\r\n";
             }
 
-            if (commandArgs.Length > 3)
+            if (commandArgs.Count > 3)
             {
                 RedishInstrumentation.AuthAttempt(RedishTelemetry.OutcomeInvalidArguments);
                 return "-ERR syntax error\r\n";
             }
 
-            string? username = commandArgs.Length == 3 ? commandArgs[1] : null;
-            string password = commandArgs[commandArgs.Length - 1];
+            string? username = commandArgs.Count == 3 ? commandArgs[1] : null;
+            string password = commandArgs[commandArgs.Count - 1];
 
             if (username == null && _Resp.Authenticate == null
                 && _Users.TryGet("default", out AclUser? defaultUser) && defaultUser != null && defaultUser.Enabled && defaultUser.NoPass)
@@ -110,13 +166,7 @@ namespace Redish.Server.Handlers
             return "+OK\r\n";
         }
 
-        /// <summary>
-        /// Handles the RESET command: authenticates the connection as it was when it connected (unauthenticated when
-        /// <c>default</c> needs a password), and resets its database, protocol, and name.
-        /// </summary>
-        /// <param name="clientGuid">The GUID of the client that issued the command.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleResetCommand(Guid clientGuid)
+        private string ResetReply(Guid clientGuid)
         {
             if (_ClientInfos.TryGetValue(clientGuid, out ClientInfo clientInfo))
             {
@@ -129,15 +179,9 @@ namespace Redish.Server.Handlers
             return "+RESET\r\n";
         }
 
-        /// <summary>
-        /// Handles the CLIENT command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <param name="clientGuid">The GUID of the client that issued the command.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleClientCommand(string[] commandArgs, Guid clientGuid)
+        private string ClientReply(CommandArguments commandArgs, Guid clientGuid)
         {
-            if (commandArgs.Length < 2)
+            if (commandArgs.Count < 2)
             {
                 return "-ERR wrong number of arguments for 'client' command\r\n";
             }
@@ -146,7 +190,7 @@ namespace Redish.Server.Handlers
             switch (subCommand)
             {
                 case "SETNAME":
-                    if (commandArgs.Length < 3)
+                    if (commandArgs.Count < 3)
                     {
                         return "-ERR wrong number of arguments for 'client setname' command\r\n";
                     }
@@ -163,7 +207,7 @@ namespace Redish.Server.Handlers
                     return "-ERR client not found\r\n";
 
                 case "SETINFO":
-                    if (commandArgs.Length < 4)
+                    if (commandArgs.Count < 4)
                     {
                         return "-ERR wrong number of arguments for 'client setinfo' command\r\n";
                     }
@@ -220,19 +264,13 @@ namespace Redish.Server.Handlers
             }
         }
 
-        /// <summary>
-        /// Handles the HELLO command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <param name="clientGuid">The GUID of the client that issued the command.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleHelloCommand(string[] commandArgs, Guid clientGuid)
+        private string HelloReply(CommandArguments commandArgs, Guid clientGuid)
         {
             // HELLO [protover [AUTH username password] [SETNAME clientname]]
             _ClientInfos.TryGetValue(clientGuid, out ClientInfo clientInfo);
             int protocolVersion = clientInfo != null && clientInfo.RespVersion == RespVersionEnum.RESP3 ? 3 : 2;
 
-            if (commandArgs.Length > 1)
+            if (commandArgs.Count > 1)
             {
                 if (!int.TryParse(commandArgs[1], out int requested) || requested < 0)
                 {
@@ -246,16 +284,16 @@ namespace Redish.Server.Handlers
             string? authUser = null;
             string? authPassword = null;
             string? setName = null;
-            for (int i = 2; i < commandArgs.Length; i++)
+            for (int i = 2; i < commandArgs.Count; i++)
             {
                 string option = commandArgs[i].ToUpperInvariant();
-                if (option == "AUTH" && i + 2 < commandArgs.Length)
+                if (option == "AUTH" && i + 2 < commandArgs.Count)
                 {
                     authUser = commandArgs[i + 1];
                     authPassword = commandArgs[i + 2];
                     i += 2;
                 }
-                else if (option == "SETNAME" && i + 1 < commandArgs.Length)
+                else if (option == "SETNAME" && i + 1 < commandArgs.Count)
                 {
                     setName = commandArgs[i + 1];
                     i += 1;
@@ -309,15 +347,9 @@ namespace Redish.Server.Handlers
             return response.ToString();
         }
 
-        /// <summary>
-        /// Handles the SELECT command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <param name="clientGuid">The GUID of the client that issued the command.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleSelectCommand(string[] commandArgs, Guid clientGuid)
+        private string SelectReply(CommandArguments commandArgs, Guid clientGuid)
         {
-            if (commandArgs.Length != 2)
+            if (commandArgs.Count != 2)
             {
                 return "-ERR wrong number of arguments for 'select' command\r\n";
             }
@@ -341,11 +373,6 @@ namespace Redish.Server.Handlers
 
             return "+OK\r\n";
         }
-
-        #endregion
-
-
-        #region Private-Methods
 
         private AclUser? Authenticate(string username, string password)
         {
@@ -371,9 +398,9 @@ namespace Redish.Server.Handlers
         // CLIENT KILL ip:port (old form: +OK or an error), or CLIENT KILL <filter> <value> ... (new form: the number of
         // clients closed). Filters: ID, ADDR, LADDR, USER, MAXAGE, SKIPME (default yes). A client that kills itself is closed
         // once its replies are written.
-        private string HandleClientKillCommand(string[] commandArgs, Guid clientGuid)
+        private string HandleClientKillCommand(CommandArguments commandArgs, Guid clientGuid)
         {
-            if (commandArgs.Length == 3)
+            if (commandArgs.Count == 3)
             {
                 string address = commandArgs[2];
                 foreach (KeyValuePair<Guid, ClientInfo> kvp in _ClientInfos)
@@ -386,7 +413,7 @@ namespace Redish.Server.Handlers
                 return "-ERR No such client\r\n";
             }
 
-            if ((commandArgs.Length - 2) % 2 != 0) return "-ERR syntax error\r\n";
+            if ((commandArgs.Count - 2) % 2 != 0) return "-ERR syntax error\r\n";
 
             long? id = null;
             string? addr = null;
@@ -394,7 +421,7 @@ namespace Redish.Server.Handlers
             string? user = null;
             long? maxAge = null;
             bool skipMe = true;
-            for (int i = 2; i < commandArgs.Length; i += 2)
+            for (int i = 2; i < commandArgs.Count; i += 2)
             {
                 string filter = commandArgs[i].ToUpperInvariant();
                 string value = commandArgs[i + 1];

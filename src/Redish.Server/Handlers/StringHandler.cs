@@ -1,23 +1,25 @@
 namespace Redish.Server.Handlers
 {
     using System;
-    using System.Collections.Generic;
     using System.Globalization;
-    using System.Linq;
-    using System.Text;
     using RedisResp;
+    using Redish.Server.Commands;
     using Redish.Server.Models;
     using Redish.Server.Storage;
     using Redish.Server.Utilities;
     using SyslogLogging;
 
     /// <summary>
-    /// Handles Redis string commands including MGET, MSET, INCR, INCRBY, INCRBYFLOAT, DECR, STRLEN, and GETRANGE, and owns string reads and writes.
+    /// Handles Redis string commands (GET, SET, MGET, MSET, APPEND, SETRANGE, GETRANGE, STRLEN, and the counters).
     /// </summary>
+    /// <remarks>
+    /// Values are byte arrays end to end: SET stores the array taken from the request (the library's own array for a
+    /// value of 16 KiB or more, so nothing is copied), and GET appends the stored array to the reply, which holds it
+    /// by reference from 64 KiB. Stored arrays are therefore never changed: APPEND, SETRANGE, and the counters store a
+    /// new array.
+    /// </remarks>
     public class StringHandler
     {
-#pragma warning disable CS8600 // Converting null literal or possible null value to non-nullable type.
-#pragma warning disable CS8602 // Dereference of a possibly null reference.
 
         #region Public-Members
 
@@ -25,6 +27,8 @@ namespace Redish.Server.Handlers
 
 
         #region Private-Members
+
+        private const long MaxStringLength = 512L * 1024 * 1024;
 
         private readonly LoggingModule _Logging;
         private readonly StorageBase _Storage;
@@ -38,8 +42,8 @@ namespace Redish.Server.Handlers
         /// Initializes a new instance of the <see cref="StringHandler"/> class.
         /// </summary>
         /// <param name="logging">The logging module.</param>
-        /// <param name="storage">The key-value storage.</param>
-        /// <exception cref="ArgumentNullException">Thrown when any argument is null.</exception>
+        /// <param name="storage">The storage the commands act on.</param>
+        /// <exception cref="ArgumentNullException">Thrown when an argument is null.</exception>
         public StringHandler(LoggingModule logging, StorageBase storage)
         {
             _Logging = logging ?? throw new ArgumentNullException(nameof(logging));
@@ -52,322 +56,343 @@ namespace Redish.Server.Handlers
         #region Public-Methods
 
         /// <summary>
-        /// Gets the value associated with the specified key.
+        /// Gets a string value's bytes.
         /// </summary>
-        /// <param name="key">The key to retrieve the value for.</param>
-        /// <returns>The value associated with the key, or null if the key does not exist.</returns>
+        /// <param name="key">The key.</param>
+        /// <returns>The stored array (do not change it), or null when the key is missing, expired, or not a string.</returns>
         /// <exception cref="ArgumentNullException">Thrown when key is null.</exception>
-        /// <remarks>
-        /// This method implements the Redis GET command functionality.
-        /// Returns null if the key does not exist in the storage.
-        /// </remarks>
-        public string? Get(string key)
+        public byte[]? Get(string key)
         {
             if (key == null) throw new ArgumentNullException(nameof(key));
-
-            if (_Storage.TryGetValue(key, out RedisValue redisValue) && !redisValue.IsExpired)
+            if (_Storage.TryGetValue(key, out RedisValue redisValue) && !redisValue.IsExpired && redisValue is StringValue stringValue)
             {
-                if (redisValue is StringValue stringValue)
-                    return stringValue.Data;
+                return stringValue.Data;
             }
 
             return null;
         }
 
         /// <summary>
-        /// Sets the value for the specified key.
+        /// Sets a string value, replacing any value of any type. The array is kept without a copy and must not change
+        /// afterwards.
         /// </summary>
-        /// <param name="key">The key to set the value for.</param>
-        /// <param name="value">The value to store.</param>
-        /// <exception cref="ArgumentNullException">Thrown when key is null.</exception>
-        /// <remarks>
-        /// This method implements the Redis SET command functionality.
-        /// If the key already exists, its value will be overwritten.
-        /// </remarks>
-        public void Set(string key, string value)
+        /// <param name="key">The key.</param>
+        /// <param name="value">The bytes.</param>
+        /// <exception cref="ArgumentNullException">Thrown when key or value is null.</exception>
+        public void Set(string key, byte[] value)
         {
             if (key == null) throw new ArgumentNullException(nameof(key));
-
+            if (value == null) throw new ArgumentNullException(nameof(value));
             StringValue stringValue = new StringValue(value);
             _Storage.AddOrUpdate(key, stringValue, (k, v) => stringValue);
         }
 
         /// <summary>
-        /// Handles the MGET command.
+        /// GET key: the stored bytes, or null.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <param name="respVersion">The RESP protocol version negotiated by the client.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleMgetCommand(string[] commandArgs, RespVersionEnum respVersion)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleGetCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length < 2)
+            if (args.Count < 2)
             {
-                return "-ERR wrong number of arguments for 'mget' command\r\n";
+                RespReplies.WrongArguments(replies, "get");
+                return;
             }
 
-            List<string?> values = new List<string?>();
-            
-            // Get values for all keys
-            for (int i = 1; i < commandArgs.Length; i++)
-            {
-                values.Add(Get(commandArgs[i]));
-            }
-
-            // Format response based on RESP version
-            StringBuilder response = new StringBuilder();
-            if (respVersion == RespVersionEnum.RESP3)
-            {
-                // RESP3 array format (same as RESP2 but can contain nulls properly)
-                response.Append($"*{values.Count}\r\n");
-                foreach (string? value in values)
-                {
-                    if (value == null)
-                    {
-                        response.Append("_\r\n"); // RESP3 null
-                    }
-                    else
-                    {
-                        response.Append($"${value.Length}\r\n{value}\r\n");
-                    }
-                }
-            }
-            else
-            {
-                // RESP2 array format
-                response.Append($"*{values.Count}\r\n");
-                foreach (string? value in values)
-                {
-                    if (value == null)
-                    {
-                        response.Append("$-1\r\n"); // RESP2 null bulk string
-                    }
-                    else
-                    {
-                        response.Append($"${value.Length}\r\n{value}\r\n");
-                    }
-                }
-            }
-
-            string keys = string.Join(" ", commandArgs.Skip(1));
-            return response.ToString();
+            byte[]? value = Get(args.String(1));
+            if (value != null) replies.AppendBulk(value);
+            else replies.AppendNull();
         }
 
         /// <summary>
-        /// Handles the INCRBYFLOAT command.
+        /// SET key value: stores the value's array as taken from the request.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <param name="respVersion">The RESP protocol version negotiated by the client.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleIncrByFloatCommand(string[] commandArgs, RespVersionEnum respVersion)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleSetCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 3)
+            if (args.Count < 3)
             {
-                return "-ERR wrong number of arguments for 'incrbyfloat' command\r\n";
+                RespReplies.WrongArguments(replies, "set");
+                return;
             }
 
-            string key = commandArgs[1];
-            if (!double.TryParse(commandArgs[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double increment))
+            Set(args.String(1), args.Bytes(2));
+            RespReplies.Status(replies, "OK");
+        }
+
+        /// <summary>
+        /// MGET key [key ...]: an array of the values, null for a missing key.
+        /// </summary>
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleMgetCommand(CommandArguments args, RespReplyBuffer replies)
+        {
+            if (args.Count < 2)
             {
-                return "-ERR value is not a valid float\r\n";
+                RespReplies.WrongArguments(replies, "mget");
+                return;
             }
 
-            // Get current value or default to 0
-            string currentValueStr = Get(key);
+            replies.AppendArrayHeader(args.Count - 1);
+            for (int i = 1; i < args.Count; i++)
+            {
+                byte[]? value = Get(args.String(i));
+                if (value != null) replies.AppendBulk(value);
+                else replies.AppendNull();
+            }
+        }
+
+        /// <summary>
+        /// MSET key value [key value ...].
+        /// </summary>
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleMsetCommand(CommandArguments args, RespReplyBuffer replies)
+        {
+            if (args.Count < 3 || (args.Count - 1) % 2 != 0)
+            {
+                RespReplies.WrongArguments(replies, "mset");
+                return;
+            }
+
+            for (int i = 1; i < args.Count; i += 2) Set(args.String(i), args.Bytes(i + 1));
+            RespReplies.Status(replies, "OK");
+        }
+
+        /// <summary>
+        /// INCRBYFLOAT key increment: the new value, formatted G17, stored as its text.
+        /// </summary>
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleIncrByFloatCommand(CommandArguments args, RespReplyBuffer replies)
+        {
+            if (args.Count != 3)
+            {
+                RespReplies.WrongArguments(replies, "incrbyfloat");
+                return;
+            }
+
+            string key = args.String(1);
+            if (!args.TryGetDouble(2, out double increment))
+            {
+                RespReplies.Error(replies, RespReplies.NotFloat);
+                return;
+            }
+
+            byte[]? current = Get(key);
             double currentValue = 0;
-            if (currentValueStr != null && !double.TryParse(currentValueStr, NumberStyles.Float, CultureInfo.InvariantCulture, out currentValue))
+            if (current != null && !RedisNumber.TryParseDouble(current, out currentValue))
             {
-                return "-ERR value is not a valid float\r\n";
+                RespReplies.Error(replies, RespReplies.NotFloat);
+                return;
             }
 
-            // Increment and store
             double newValue = currentValue + increment;
-            string newValueStr = newValue.ToString("G17", CultureInfo.InvariantCulture);
-            Set(key, newValueStr);
+            if (double.IsNaN(newValue) || double.IsInfinity(newValue))
+            {
+                RespReplies.Error(replies, "ERR increment would produce NaN or Infinity");
+                return;
+            }
 
-            // Format response based on RESP version
-            string response = RespFormatter.FormatDouble(newValue, respVersion);
-            return response;
+            string text = newValue.ToString("G17", CultureInfo.InvariantCulture);
+            Set(key, System.Text.Encoding.ASCII.GetBytes(text));
+            RespReplies.G17Double(replies, text);
         }
 
         /// <summary>
-        /// Handles the STRLEN command.
+        /// STRLEN key: the value's length in bytes, 0 when missing.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleStrlenCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleStrlenCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 2)
+            if (args.Count != 2)
             {
-                return "-ERR wrong number of arguments for 'strlen' command\r\n";
+                RespReplies.WrongArguments(replies, "strlen");
+                return;
             }
 
-            string key = commandArgs[1];
-            string value = Get(key);
-            int length = value?.Length ?? 0;
-
-            return $":{length}\r\n";
+            byte[]? value = Get(args.String(1));
+            replies.AppendInteger(value?.Length ?? 0);
         }
 
         /// <summary>
-        /// Handles the GETRANGE command.
+        /// GETRANGE key start end: the bytes from start to end, inclusive; negative offsets count from the end.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleGetrangeCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleGetrangeCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 4)
+            if (args.Count != 4)
             {
-                return "-ERR wrong number of arguments for 'getrange' command\r\n";
+                RespReplies.WrongArguments(replies, "getrange");
+                return;
             }
 
-            string key = commandArgs[1];
-            if (!int.TryParse(commandArgs[2], out int start) || !int.TryParse(commandArgs[3], out int end))
+            if (!args.TryGetIndex(2, out int start) || !args.TryGetIndex(3, out int end))
             {
-                return "-ERR value is not an integer or out of range\r\n";
+                RespReplies.Error(replies, RespReplies.NotInteger);
+                return;
             }
 
-            string value = Get(key) ?? "";
-            string result = GetRange(value, start, end);
-
-            return $"${result.Length}\r\n{result}\r\n";
+            byte[] value = Get(args.String(1)) ?? Array.Empty<byte>();
+            replies.AppendBulk(GetRange(value, start, end));
         }
 
         /// <summary>
-        /// Handles the MSET command.
+        /// APPEND key value: appends to the value (creating it), storing a new array; replies with the new length.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleMsetCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleAppendCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length < 3 || (commandArgs.Length - 1) % 2 != 0)
-                return "-ERR wrong number of arguments for 'mset' command\r\n";
-
-            int pairCount = (commandArgs.Length - 1) / 2;
-            for (int i = 0; i < pairCount; i++)
+            if (args.Count != 3)
             {
-                string key = commandArgs[1 + i * 2];
-                string value = commandArgs[2 + i * 2];
-                Set(key, value);
+                RespReplies.WrongArguments(replies, "append");
+                return;
             }
 
-            return "+OK\r\n";
+            string key = args.String(1);
+            if (_Storage.TryGetValue(key, out RedisValue existing) && !existing.IsExpired)
+            {
+                if (!(existing is StringValue stringValue))
+                {
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
+                }
+
+                if ((long)stringValue.Data.Length + args.Length(2) > MaxStringLength)
+                {
+                    RespReplies.Error(replies, "ERR string exceeds maximum allowed size (proto-max-bulk-len)");
+                    return;
+                }
+
+                // Never in place: a pending reply may still hold the old array.
+                replies.AppendInteger(stringValue.Append(args.Span(2)));
+                return;
+            }
+
+            byte[] value = args.Bytes(2);
+            Set(key, value);
+            replies.AppendInteger(value.Length);
         }
 
         /// <summary>
-        /// Handles the INCR command.
+        /// SETRANGE key offset value: overwrites bytes at an offset (padding with zero bytes), storing a new array;
+        /// replies with the new length.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleIncrCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleSetrangeCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 2)
-                return "-ERR wrong number of arguments for 'incr' command\r\n";
+            if (args.Count != 4)
+            {
+                RespReplies.WrongArguments(replies, "setrange");
+                return;
+            }
 
-            string key = commandArgs[1];
-            
-            if (_Storage.TryGetValue(key, out RedisValue? existingValue))
+            if (!args.TryGetInt64(2, out long offset))
             {
-                if (existingValue is StringValue stringValue)
+                RespReplies.Error(replies, RespReplies.NotInteger);
+                return;
+            }
+
+            if (offset < 0)
+            {
+                RespReplies.Error(replies, "ERR offset is out of range");
+                return;
+            }
+
+            string key = args.String(1);
+            int length = args.Length(3);
+            StringValue? stringValue = null;
+            if (_Storage.TryGetValue(key, out RedisValue existing) && !existing.IsExpired)
+            {
+                stringValue = existing as StringValue;
+                if (stringValue == null)
                 {
-                    try
-                    {
-                        long result = stringValue.Increment();
-                        return $":{result}\r\n";
-                    }
-                    catch
-                    {
-                        return "-ERR value is not an integer or out of range\r\n";
-                    }
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
                 }
             }
-            else
+
+            if (length == 0)
             {
-                Set(key, "1");
-                return ":1\r\n";
+                replies.AppendInteger(stringValue?.Data.Length ?? 0);
+                return;
             }
+
+            if (offset + length > MaxStringLength)
+            {
+                RespReplies.Error(replies, "ERR string exceeds maximum allowed size (proto-max-bulk-len)");
+                return;
+            }
+
+            if (stringValue == null)
+            {
+                stringValue = new StringValue();
+                StringValue created = stringValue;
+                _Storage.AddOrUpdate(key, created, (k, v) => created);
+            }
+
+            // Never in place: a pending reply may still hold the old array.
+            replies.AppendInteger(stringValue.SetRange((int)offset, args.Span(3)));
         }
 
         /// <summary>
-        /// Handles the INCRBY command.
+        /// INCR key.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleIncrByCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleIncrCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 3)
-                return "-ERR wrong number of arguments for 'incrby' command\r\n";
+            if (args.Count != 2)
+            {
+                RespReplies.WrongArguments(replies, "incr");
+                return;
+            }
 
-            string key = commandArgs[1];
-            
-            if (!long.TryParse(commandArgs[2], out long increment))
-                return "-ERR value is not an integer or out of range\r\n";
-            
-            if (_Storage.TryGetValue(key, out RedisValue? existingValue))
-            {
-                if (existingValue is StringValue stringValue)
-                {
-                    try
-                    {
-                        long result = stringValue.IncrementBy(increment);
-                        return $":{result}\r\n";
-                    }
-                    catch
-                    {
-                        return "-ERR value is not an integer or out of range\r\n";
-                    }
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
-            }
-            else
-            {
-                Set(key, increment.ToString());
-                return $":{increment}\r\n";
-            }
+            AddToCounter(args.String(1), 1, replies);
         }
 
         /// <summary>
-        /// Handles the DECR command.
+        /// INCRBY key increment.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleDecrCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleIncrByCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 2)
-                return "-ERR wrong number of arguments for 'decr' command\r\n";
+            if (args.Count != 3)
+            {
+                RespReplies.WrongArguments(replies, "incrby");
+                return;
+            }
 
-            string key = commandArgs[1];
-            
-            if (_Storage.TryGetValue(key, out RedisValue? existingValue))
+            if (!args.TryGetInt64(2, out long increment))
             {
-                if (existingValue is StringValue stringValue)
-                {
-                    try
-                    {
-                        long result = stringValue.Decrement();
-                        return $":{result}\r\n";
-                    }
-                    catch
-                    {
-                        return "-ERR value is not an integer or out of range\r\n";
-                    }
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+                RespReplies.Error(replies, RespReplies.NotInteger);
+                return;
             }
-            else
+
+            AddToCounter(args.String(1), increment, replies);
+        }
+
+        /// <summary>
+        /// DECR key.
+        /// </summary>
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleDecrCommand(CommandArguments args, RespReplyBuffer replies)
+        {
+            if (args.Count != 2)
             {
-                Set(key, "-1");
-                return ":-1\r\n";
+                RespReplies.WrongArguments(replies, "decr");
+                return;
             }
+
+            AddToCounter(args.String(1), -1, replies);
         }
 
         #endregion
@@ -375,31 +400,51 @@ namespace Redish.Server.Handlers
 
         #region Private-Methods
 
-        private static string GetRange(string value, int start, int end)
+        private void AddToCounter(string key, long increment, RespReplyBuffer replies)
         {
-            if (string.IsNullOrEmpty(value))
-                return "";
+            if (_Storage.TryGetValue(key, out RedisValue? existingValue))
+            {
+                if (!(existingValue is StringValue stringValue))
+                {
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
+                }
 
+                try
+                {
+                    // IncrementBy stores a new array: a pending reply may still hold the old one.
+                    replies.AppendInteger(stringValue.IncrementBy(increment));
+                }
+                catch (OverflowException)
+                {
+                    RespReplies.Error(replies, "ERR increment or decrement would overflow");
+                }
+                catch (InvalidOperationException)
+                {
+                    RespReplies.Error(replies, RespReplies.NotInteger);
+                }
+
+                return;
+            }
+
+            Set(key, RedisNumber.ToBytes(increment));
+            replies.AppendInteger(increment);
+        }
+
+        private static ReadOnlySpan<byte> GetRange(byte[] value, int start, int end)
+        {
             int len = value.Length;
-            
-            // Handle negative indices
+            if (len == 0) return ReadOnlySpan<byte>.Empty;
+
             if (start < 0) start = len + start;
             if (end < 0) end = len + end;
-            
-            // Clamp to valid range
             start = Math.Max(0, Math.Min(start, len - 1));
             end = Math.Max(0, Math.Min(end, len - 1));
-            
-            // If start > end, return empty string
-            if (start > end)
-                return "";
-                
-            return value.Substring(start, end - start + 1);
+            if (start > end) return ReadOnlySpan<byte>.Empty;
+            return new ReadOnlySpan<byte>(value, start, end - start + 1);
         }
 
         #endregion
 
-#pragma warning restore CS8602 // Dereference of a possibly null reference.
-#pragma warning restore CS8600 // Converting null literal or possible null value to non-nullable type.
     }
 }

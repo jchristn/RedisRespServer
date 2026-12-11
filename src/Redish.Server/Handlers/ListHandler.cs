@@ -1,19 +1,19 @@
 namespace Redish.Server.Handlers
 {
     using System;
-    using System.Linq;
     using RedisResp;
+    using Redish.Server.Commands;
     using Redish.Server.Models;
     using Redish.Server.Storage;
+    using Redish.Server.Utilities;
     using SyslogLogging;
 
     /// <summary>
-    /// Handles Redis list commands including RPUSH, LPUSH, RPOP, LPOP, LRANGE, and LLEN.
+    /// Handles Redis list commands (RPUSH, LPUSH, RPOP, LPOP, LRANGE, LLEN). Elements are byte arrays taken from the
+    /// request and written back to replies as stored.
     /// </summary>
     public class ListHandler
     {
-#pragma warning disable CS8600 // Converting null literal or possible null value to non-nullable type.
-#pragma warning disable CS8602 // Dereference of a possibly null reference.
 
         #region Public-Members
 
@@ -34,8 +34,8 @@ namespace Redish.Server.Handlers
         /// Initializes a new instance of the <see cref="ListHandler"/> class.
         /// </summary>
         /// <param name="logging">The logging module.</param>
-        /// <param name="storage">The key-value storage.</param>
-        /// <exception cref="ArgumentNullException">Thrown when any argument is null.</exception>
+        /// <param name="storage">The storage the commands act on.</param>
+        /// <exception cref="ArgumentNullException">Thrown when an argument is null.</exception>
         public ListHandler(LoggingModule logging, StorageBase storage)
         {
             _Logging = logging ?? throw new ArgumentNullException(nameof(logging));
@@ -48,201 +48,107 @@ namespace Redish.Server.Handlers
         #region Public-Methods
 
         /// <summary>
-        /// Handles the RPUSH command.
+        /// RPUSH key element [element ...]: the new length.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleRpushCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleRpushCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length < 3)
-                return "-ERR wrong number of arguments for 'rpush' command\r\n";
-
-            string key = commandArgs[1];
-            string[] values = commandArgs.Skip(2).ToArray();
-            
-            ListValue listValue;
-            if (_Storage.TryGetValue(key, out RedisValue existingValue) && !existingValue.IsExpired)
-            {
-                if (existingValue is ListValue existing)
-                    listValue = existing;
-                else
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-            }
-            else
-            {
-                listValue = new ListValue();
-                _Storage.AddOrUpdate(key, listValue, (k, v) => listValue);
-            }
-
-            int newLength = listValue.RPush(values);
-            return $":{newLength}\r\n";
+            Push(args, replies, "rpush", false);
         }
 
         /// <summary>
-        /// Handles the LPUSH command.
+        /// LPUSH key element [element ...]: the new length.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleLpushCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleLpushCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length < 3)
-                return "-ERR wrong number of arguments for 'lpush' command\r\n";
-
-            string key = commandArgs[1];
-            string[] values = commandArgs.Skip(2).ToArray();
-            
-            ListValue listValue;
-            if (_Storage.TryGetValue(key, out RedisValue existingValue) && !existingValue.IsExpired)
-            {
-                if (existingValue is ListValue existing)
-                    listValue = existing;
-                else
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-            }
-            else
-            {
-                listValue = new ListValue();
-                _Storage.AddOrUpdate(key, listValue, (k, v) => listValue);
-            }
-
-            int newLength = listValue.LPush(values);
-            return $":{newLength}\r\n";
+            Push(args, replies, "lpush", true);
         }
 
         /// <summary>
-        /// Handles the RPOP command.
+        /// RPOP key: the tail element, or a null bulk string.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleRpopCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleRpopCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 2)
-                return "-ERR wrong number of arguments for 'rpop' command\r\n";
-
-            string key = commandArgs[1];
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
-            {
-                if (value is ListValue listValue)
-                {
-                    string? popped = listValue.RPop();
-                    if (popped == null)
-                    {
-                        return "$-1\r\n";
-                    }
-                    return $"${popped.Length}\r\n{popped}\r\n";
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
-            }
-            else
-            {
-                return "$-1\r\n";
-            }
+            Pop(args, replies, "rpop", false);
         }
 
         /// <summary>
-        /// Handles the LPOP command.
+        /// LPOP key: the head element, or a null bulk string.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleLpopCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleLpopCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 2)
-                return "-ERR wrong number of arguments for 'lpop' command\r\n";
-
-            string key = commandArgs[1];
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
-            {
-                if (value is ListValue listValue)
-                {
-                    string? popped = listValue.LPop();
-                    if (popped == null)
-                    {
-                        return "$-1\r\n";
-                    }
-                    return $"${popped.Length}\r\n{popped}\r\n";
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
-            }
-            else
-            {
-                return "$-1\r\n";
-            }
+            Pop(args, replies, "lpop", true);
         }
 
         /// <summary>
-        /// Handles the LRANGE command.
+        /// LRANGE key start stop: the elements in the range.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleLrangeCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleLrangeCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 4)
-                return "-ERR wrong number of arguments for 'lrange' command\r\n";
+            if (args.Count != 4)
+            {
+                RespReplies.WrongArguments(replies, "lrange");
+                return;
+            }
 
-            string key = commandArgs[1];
-            if (!int.TryParse(commandArgs[2], out int start) || !int.TryParse(commandArgs[3], out int stop))
-                return "-ERR value is not an integer or out of range\r\n";
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
+            if (!args.TryGetIndex(2, out int start) || !args.TryGetIndex(3, out int stop))
             {
-                if (value is ListValue listValue)
-                {
-                    string[] range = listValue.LRange(start, stop);
-                    System.Text.StringBuilder response = new System.Text.StringBuilder();
-                    response.Append($"*{range.Length}\r\n");
-                    foreach (string item in range)
-                    {
-                        response.Append($"${item.Length}\r\n{item}\r\n");
-                    }
-                    return response.ToString();
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+                RespReplies.Error(replies, RespReplies.NotInteger);
+                return;
             }
-            else
+
+            if (_Storage.TryGetValue(args.String(1), out RedisValue value) && !value.IsExpired)
             {
-                return "*0\r\n";
+                if (!(value is ListValue listValue))
+                {
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
+                }
+
+                byte[][] range = listValue.LRange(start, stop);
+                replies.AppendArrayHeader(range.Length);
+                foreach (byte[] item in range) replies.AppendBulk(item);
+                return;
             }
+
+            replies.AppendArrayHeader(0);
         }
 
         /// <summary>
-        /// Handles the LLEN command.
+        /// LLEN key: the length.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleLlenCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleLlenCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 2)
-                return "-ERR wrong number of arguments for 'llen' command\r\n";
+            if (args.Count != 2)
+            {
+                RespReplies.WrongArguments(replies, "llen");
+                return;
+            }
 
-            string key = commandArgs[1];
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
+            if (_Storage.TryGetValue(args.String(1), out RedisValue value) && !value.IsExpired)
             {
-                if (value is ListValue listValue)
+                if (!(value is ListValue listValue))
                 {
-                    int length = listValue.LLen();
-                    return $":{length}\r\n";
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
                 }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+
+                replies.AppendInteger(listValue.LLen());
+                return;
             }
-            else
-            {
-                return ":0\r\n";
-            }
+
+            replies.AppendInteger(0);
         }
 
         #endregion
@@ -250,9 +156,66 @@ namespace Redish.Server.Handlers
 
         #region Private-Methods
 
+        private void Push(CommandArguments args, RespReplyBuffer replies, string name, bool head)
+        {
+            if (args.Count < 3)
+            {
+                RespReplies.WrongArguments(replies, name);
+                return;
+            }
+
+            string key = args.String(1);
+            ListValue listValue;
+            if (_Storage.TryGetValue(key, out RedisValue existingValue) && !existingValue.IsExpired)
+            {
+                if (!(existingValue is ListValue existing))
+                {
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
+                }
+
+                listValue = existing;
+            }
+            else
+            {
+                listValue = new ListValue();
+                ListValue created = listValue;
+                _Storage.AddOrUpdate(key, created, (k, v) => created);
+            }
+
+            byte[][] values = new byte[args.Count - 2][];
+            for (int i = 2; i < args.Count; i++) values[i - 2] = args.Bytes(i);
+            replies.AppendInteger(head ? listValue.LPush(values) : listValue.RPush(values));
+        }
+
+        private void Pop(CommandArguments args, RespReplyBuffer replies, string name, bool head)
+        {
+            if (args.Count != 2)
+            {
+                RespReplies.WrongArguments(replies, name);
+                return;
+            }
+
+            if (_Storage.TryGetValue(args.String(1), out RedisValue value) && !value.IsExpired)
+            {
+                if (!(value is ListValue listValue))
+                {
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
+                }
+
+                byte[]? popped = head ? listValue.LPop() : listValue.RPop();
+                if (popped != null)
+                {
+                    replies.AppendBulk(popped);
+                    return;
+                }
+            }
+
+            replies.AppendNullBulk();
+        }
+
         #endregion
 
-#pragma warning restore CS8602 // Dereference of a possibly null reference.
-#pragma warning restore CS8600 // Converting null literal or possible null value to non-nullable type.
     }
 }

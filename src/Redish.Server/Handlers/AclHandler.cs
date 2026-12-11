@@ -3,8 +3,10 @@ namespace Redish.Server.Handlers
     using System;
     using System.Collections.Generic;
     using System.Text;
+    using RedisResp;
     using Redish.Server.Commands;
     using Redish.Server.Security;
+    using Redish.Server.Utilities;
     using SyslogLogging;
 
     /// <summary>
@@ -13,6 +15,11 @@ namespace Redish.Server.Handlers
     /// </summary>
     public class AclHandler
     {
+
+        #region Public-Members
+
+        #endregion
+
 
         #region Private-Members
 
@@ -46,10 +53,20 @@ namespace Redish.Server.Handlers
         /// </summary>
         /// <param name="commandArgs">The command name followed by its arguments.</param>
         /// <param name="currentUser">The connection's user, or null when unauthenticated.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleAclCommand(string[] commandArgs, AclUser? currentUser)
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleAclCommand(CommandArguments commandArgs, AclUser? currentUser, RespReplyBuffer replies)
         {
-            if (commandArgs.Length < 2) return "-ERR wrong number of arguments for 'acl' command\r\n";
+            RespReplies.Raw(replies, AclReply(commandArgs, currentUser));
+        }
+
+        #endregion
+
+
+        #region Private-Methods
+
+        private string AclReply(CommandArguments commandArgs, AclUser? currentUser)
+        {
+            if (commandArgs.Count < 2) return "-ERR wrong number of arguments for 'acl' command\r\n";
 
             string subCommand = commandArgs[1].ToUpperInvariant();
             switch (subCommand)
@@ -68,7 +85,7 @@ namespace Redish.Server.Handlers
                     return Array(descriptions);
 
                 case "CAT":
-                    if (commandArgs.Length == 2) return Array(new List<string>(CommandTable.AclCategories));
+                    if (commandArgs.Count == 2) return Array(new List<string>(CommandTable.AclCategories));
                     string category = commandArgs[2].ToLowerInvariant();
                     if (category == "all" || !CommandTable.IsCategory(category)) return "-ERR Unknown category '" + commandArgs[2] + "'\r\n";
                     List<string> commands = new List<string>();
@@ -89,11 +106,6 @@ namespace Redish.Server.Handlers
                     return "-ERR unknown subcommand '" + commandArgs[1] + "'. Try ACL HELP.\r\n";
             }
         }
-
-        #endregion
-
-
-        #region Private-Methods
 
         private static string Bulk(string value)
         {

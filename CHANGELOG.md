@@ -31,6 +31,30 @@ Migrating from 0.5.0
 - `AppendBulk(array)` with an array of 64 KiB or more that changes before the flush: append `array.AsSpan()` (always
   copied) instead.
 
+Redish.Server
+- Values are bytes end to end. Strings, hash values, list elements, set and sorted-set members, stream values, and
+  JSON documents are stored as `byte[]` and are binary safe (every byte 0x00 to 0xFF, in RAM and SQLite). Keys, hash
+  and stream field names, and stream ids stay strings, decoded as Latin-1 (one character per byte, so they
+  round-trip exactly); they are small and serve as dictionary keys, glob and ACL patterns, and the SQLite key column.
+- Large values are not copied. `SET` stores the array the library received a 16 KiB-or-larger value into
+  (`TakeArgument`), and `GET` hands the stored array to the reply buffer, which writes a 64 KiB-or-larger value from it
+  directly. 1,000 SETs of 64 KiB allocate 1.02 x the value bytes in the whole process (Release). Stored arrays are never
+  changed in place, so a pending reply always sends the value as it was.
+- Handlers write replies into the `RespReplyBuffer` (RESP2 or RESP3 per client) instead of building strings; telemetry
+  reads the outcome from the reply's first bytes. Replies are byte-identical to v0.5.0 across 215 compared commands.
+- New `APPEND` and `SETRANGE` (81 commands).
+- Numbers are parsed from the bytes with Redis's rules and error texts: no `+`, spaces, or leading zeros in integers;
+  `INCR`/`DECR` overflow is `ERR increment or decrement would overflow`; `INCRBYFLOAT` rejects a NaN or infinite
+  result; `ZADD` rejects the whole command on an invalid score (it skipped the bad pair before); `ZINCRBY` rejects a
+  NaN result. Sorted-set members with equal scores sort by their bytes.
+- Embedder API: `byte[]? Get(string)`, `void Set(string, byte[])` (the array is stored and returned without a copy),
+  and `string? GetString(string)` / `void Set(string, string)` using UTF-8.
+- SQLite: the value format is unchanged (version 1). v0.5.0 wrote values whose characters were all bytes as those
+  bytes (Latin-1), which is exactly what v0.6.0 writes, so existing files are read byte for byte and v0.5.0 can read
+  files v0.6.0 wrote. Values v0.5.0 stored as UTF-16 (only possible through the embedder `Set(string, string)` with
+  characters above U+00FF) are read as their UTF-8 bytes. Tested with v0.5.0 blobs and rows.
+- Redish references the `RedisRespServer` 0.6.0 package instead of the project.
+
 ---
 
 RedisRespServer 0.5.0 and Redish.Server v0.5.0 (images `jchristn77/redish:v0.5.0` and `jchristn77/redish-ui:v0.5.0`)

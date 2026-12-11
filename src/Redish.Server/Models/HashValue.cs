@@ -1,130 +1,119 @@
 namespace Redish.Server.Models
 {
+    using System;
     using System.Collections.Concurrent;
     using System.Collections.Generic;
-    using System.Linq;
     using RedisResp;
 
     /// <summary>
-    /// Represents a Redis hash value that stores field-value pairs.
+    /// Represents a Redis hash: field names mapped to byte values.
     /// </summary>
     /// <remarks>
-    /// A hash value is a collection of field-value pairs, similar to a dictionary or map.
-    /// This implementation uses a thread-safe ConcurrentDictionary to support concurrent operations.
-    /// Hash values are commonly used in Redis for storing object-like data structures.
+    /// Field names are strings of one character per byte (Latin-1), so any field name round-trips exactly; they are
+    /// small, are dictionary keys, and are matched against HSCAN patterns. Values are byte arrays, immutable once
+    /// stored (a pending reply may hold one by reference): setting a field replaces its array.
     /// </remarks>
     public class HashValue : RedisValue
     {
+
+        #region Public-Members
+
         /// <summary>
         /// Gets the type of this Redis value.
         /// </summary>
-        /// <value>Always returns <see cref="RedisValueType.Hash"/>.</value>
+        /// <value>Always <see cref="RedisValueType.Hash"/>.</value>
         public override RedisValueType Type => RedisValueType.Hash;
 
         /// <summary>
-        /// Gets the number of fields in the hash.
+        /// Gets the number of fields.
         /// </summary>
-        /// <value>The total count of field-value pairs in the hash.</value>
-        /// <remarks>
-        /// This property is equivalent to the Redis HLEN command, which returns
-        /// the number of fields contained in a hash.
-        /// </remarks>
         public int FieldCount => Fields.Count;
 
         /// <summary>
-        /// Gets the hash field-value pairs.
+        /// Gets the fields: Latin-1 field names mapped to their values.
         /// </summary>
-        /// <value>
-        /// A thread-safe dictionary containing the hash data as field-value pairs.
-        /// The key represents the field name and the value represents the field value.
-        /// </value>
-        public ConcurrentDictionary<string, string> Fields { get; private set; }
+        public ConcurrentDictionary<string, byte[]> Fields { get; private set; }
+
+        #endregion
+
+
+        #region Private-Members
+
+        #endregion
+
+
+        #region Constructors-and-Factories
 
         /// <summary>
-        /// Initializes a new instance of the <see cref="HashValue"/> class.
+        /// Initializes a new empty hash.
         /// </summary>
-        /// <remarks>
-        /// Creates an empty hash with no field-value pairs. Use the various methods
-        /// to add, update, or retrieve fields from the hash.
-        /// </remarks>
         public HashValue()
         {
-            Fields = new ConcurrentDictionary<string, string>();
+            Fields = new ConcurrentDictionary<string, byte[]>(StringComparer.Ordinal);
+        }
+
+        #endregion
+
+
+        #region Public-Methods
+
+        /// <summary>
+        /// Sets a field, replacing its value when it exists.
+        /// </summary>
+        /// <param name="field">The field name (Latin-1).</param>
+        /// <param name="value">The value, kept without a copy.</param>
+        /// <returns>True when the field is new; false when an existing field was updated.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when field or value is null.</exception>
+        public bool SetField(string field, byte[] value)
+        {
+            if (field == null) throw new ArgumentNullException(nameof(field));
+            if (value == null) throw new ArgumentNullException(nameof(value));
+            // Commands on one key run under its lock, so the check and the write do not race.
+            bool added = !Fields.ContainsKey(field);
+            Fields[field] = value;
+            return added;
         }
 
         /// <summary>
-        /// Sets a field in the hash to the specified value.
+        /// Gets a field's value.
         /// </summary>
-        /// <param name="field">The field name to set.</param>
-        /// <param name="value">The value to assign to the field.</param>
-        /// <returns>
-        /// True if the field was newly created; false if an existing field was updated.
-        /// </returns>
-        /// <exception cref="System.ArgumentNullException">
-        /// Thrown when <paramref name="field"/> is null.
-        /// </exception>
-        /// <remarks>
-        /// If the field already exists, its value will be updated. If the field doesn't exist,
-        /// it will be created with the specified value.
-        /// </remarks>
-        public bool SetField(string field, string value)
+        /// <param name="field">The field name (Latin-1).</param>
+        /// <returns>The value, or null when the field does not exist.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when field is null.</exception>
+        public byte[]? GetField(string field)
         {
-            return Fields.TryAdd(field, value) || (Fields[field] = value) != null;
-        }
-
-        /// <summary>
-        /// Gets the value of a field from the hash.
-        /// </summary>
-        /// <param name="field">The field name to retrieve.</param>
-        /// <returns>
-        /// The field value if the field exists; otherwise, null.
-        /// </returns>
-        /// <exception cref="System.ArgumentNullException">
-        /// Thrown when <paramref name="field"/> is null.
-        /// </exception>
-        public string? GetField(string field)
-        {
-            Fields.TryGetValue(field, out string? value);
+            if (field == null) throw new ArgumentNullException(nameof(field));
+            Fields.TryGetValue(field, out byte[]? value);
             return value;
         }
 
         /// <summary>
-        /// Removes a field from the hash.
+        /// Removes a field.
         /// </summary>
-        /// <param name="field">The field name to remove.</param>
-        /// <returns>
-        /// True if the field was successfully removed; false if the field didn't exist.
-        /// </returns>
-        /// <exception cref="System.ArgumentNullException">
-        /// Thrown when <paramref name="field"/> is null.
-        /// </exception>
+        /// <param name="field">The field name (Latin-1).</param>
+        /// <returns>True when the field was removed; false when it did not exist.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when field is null.</exception>
         public bool RemoveField(string field)
         {
+            if (field == null) throw new ArgumentNullException(nameof(field));
             return Fields.TryRemove(field, out _);
         }
 
         /// <summary>
-        /// Gets all field-value pairs from the hash as a flat array.
+        /// Gets a snapshot of every field and value, as HGETALL returns them.
         /// </summary>
-        /// <returns>
-        /// An array containing alternating field names and values. For example,
-        /// if the hash contains {"field1": "value1", "field2": "value2"}, the result
-        /// would be ["field1", "value1", "field2", "value2"].
-        /// </returns>
-        /// <remarks>
-        /// This method is commonly used to implement the Redis HGETALL command.
-        /// The returned array has an even number of elements, with field names at
-        /// even indices and their corresponding values at odd indices.
-        /// </remarks>
-        public string[] GetAll()
+        /// <returns>The pairs, in no particular order.</returns>
+        public List<KeyValuePair<string, byte[]>> GetAll()
         {
-            List<string> result = new List<string>();
-            foreach (KeyValuePair<string, string> kvp in Fields)
-            {
-                result.Add(kvp.Key);
-                result.Add(kvp.Value);
-            }
-            return result.ToArray();
+            return new List<KeyValuePair<string, byte[]>>(Fields);
         }
+
+        #endregion
+
+
+        #region Private-Methods
+
+        #endregion
+
     }
 }

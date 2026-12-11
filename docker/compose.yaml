@@ -57,7 +57,7 @@ services:
 
   redish:
     container_name: 'redish-server'
-    image: 'jchristn77/redish:v0.5.0'
+    image: 'jchristn77/redish:v0.6.0'
     build:
       context: ../src
       dockerfile: Redish.Server/Dockerfile
@@ -86,7 +86,7 @@ services:
 
   dashboard:
     container_name: 'redish-dashboard'
-    image: 'jchristn77/redish-ui:v0.5.0'
+    image: 'jchristn77/redish-ui:v0.6.0'
     build:
       context: ../dashboard
     ports:

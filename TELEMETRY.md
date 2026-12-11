@@ -185,7 +185,7 @@ Derive quantiles with `histogram_quantile` in Grafana; nothing is precomputed in
 | `redish.config.databases` | `redish_config_databases` | Gauge | `{database}` | none | Configured logical database count. |
 | `redish.uptime` | `redish_uptime_seconds` | Gauge | `s` | none | Seconds since the server started. |
 
-`db_operation_name` is the upper-case command name for the 79 supported commands, or `UNKNOWN`.
+`db_operation_name` is the upper-case command name for the 81 supported commands, or `UNKNOWN`.
 
 ### `Caching` (SQLite read cache)
 

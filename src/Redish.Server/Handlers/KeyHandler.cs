@@ -2,7 +2,9 @@ namespace Redish.Server.Handlers
 {
     using System;
     using RedisResp;
+    using Redish.Server.Commands;
     using Redish.Server.Storage;
+    using Redish.Server.Utilities;
     using SyslogLogging;
 
     /// <summary>
@@ -49,10 +51,50 @@ namespace Redish.Server.Handlers
         /// Handles the TYPE command.
         /// </summary>
         /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleTypeCommand(string[] commandArgs)
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleTypeCommand(CommandArguments commandArgs, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 2)
+            RespReplies.Raw(replies, TypeReply(commandArgs));
+        }
+
+        /// <summary>
+        /// Handles the TTL command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleTtlCommand(CommandArguments commandArgs, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, TtlReply(commandArgs));
+        }
+
+        /// <summary>
+        /// Handles the EXPIRE command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleExpireCommand(CommandArguments commandArgs, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, ExpireReply(commandArgs));
+        }
+
+        /// <summary>
+        /// Handles the PERSIST command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandlePersistCommand(CommandArguments commandArgs, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, PersistReply(commandArgs));
+        }
+
+        #endregion
+
+
+        #region Private-Methods
+
+        private string TypeReply(CommandArguments commandArgs)
+        {
+            if (commandArgs.Count != 2)
             {
                 return "-ERR wrong number of arguments for 'type' command\r\n";
             }
@@ -80,14 +122,9 @@ namespace Redish.Server.Handlers
             return "+none\r\n";
         }
 
-        /// <summary>
-        /// Handles the TTL command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleTtlCommand(string[] commandArgs)
+        private string TtlReply(CommandArguments commandArgs)
         {
-            if (commandArgs.Length != 2)
+            if (commandArgs.Count != 2)
             {
                 return "-ERR wrong number of arguments for 'ttl' command\r\n";
             }
@@ -109,14 +146,9 @@ namespace Redish.Server.Handlers
             return ":-2\r\n";
         }
 
-        /// <summary>
-        /// Handles the EXPIRE command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleExpireCommand(string[] commandArgs)
+        private string ExpireReply(CommandArguments commandArgs)
         {
-            if (commandArgs.Length != 3)
+            if (commandArgs.Count != 3)
             {
                 return "-ERR wrong number of arguments for 'expire' command\r\n";
             }
@@ -141,14 +173,9 @@ namespace Redish.Server.Handlers
             return ":0\r\n";
         }
 
-        /// <summary>
-        /// Handles the PERSIST command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandlePersistCommand(string[] commandArgs)
+        private string PersistReply(CommandArguments commandArgs)
         {
-            if (commandArgs.Length != 2)
+            if (commandArgs.Count != 2)
             {
                 return "-ERR wrong number of arguments for 'persist' command\r\n";
             }
@@ -170,11 +197,6 @@ namespace Redish.Server.Handlers
 
             return ":0\r\n";
         }
-
-        #endregion
-
-
-        #region Private-Methods
 
         #endregion
 

@@ -49,32 +49,32 @@ namespace Test.Shared.Suites
                 Cases.Sync(SuiteId, "rpush-appends", "RPush appends to the tail in order and returns the new length", () =>
                 {
                     ListValue l = new ListValue();
-                    Check.Equal(3, l.RPush("a", "b", "c"));
-                    Check.SequenceEqual(new[] { "a", "b", "c" }, l.LRange(0, -1));
+                    Check.Equal(3, l.RPush(Latin1.All("a", "b", "c")));
+                    Check.SequenceEqual(new[] { "a", "b", "c" }, Latin1.Texts(l.LRange(0, -1)));
                 }),
 
                 Cases.Sync(SuiteId, "lpush-prepends-reversed", "LPush inserts at the head so the arg order is preserved at the front", () =>
                 {
                     ListValue l = new ListValue();
-                    l.RPush("c");
-                    Check.Equal(3, l.LPush("a", "b"));
+                    l.RPush(Latin1.All("c"));
+                    Check.Equal(3, l.LPush(Latin1.All("a", "b")));
                     // LPush(a,b) inserts reversed at front: [b, a] then existing [c] => b, a, c
-                    Check.SequenceEqual(new[] { "b", "a", "c" }, l.LRange(0, -1));
+                    Check.SequenceEqual(new[] { "b", "a", "c" }, Latin1.Texts(l.LRange(0, -1)));
                 }),
 
                 Cases.Sync(SuiteId, "rpop", "RPop removes and returns the tail element", () =>
                 {
                     ListValue l = new ListValue();
-                    l.RPush("a", "b", "c");
-                    Check.Equal("c", l.RPop());
+                    l.RPush(Latin1.All("a", "b", "c"));
+                    Check.Equal("c", Latin1.Text(l.RPop()));
                     Check.Equal(2, l.LLen());
                 }),
 
                 Cases.Sync(SuiteId, "lpop", "LPop removes and returns the head element", () =>
                 {
                     ListValue l = new ListValue();
-                    l.RPush("a", "b", "c");
-                    Check.Equal("a", l.LPop());
+                    l.RPush(Latin1.All("a", "b", "c"));
+                    Check.Equal("a", Latin1.Text(l.LPop()));
                     Check.Equal(2, l.LLen());
                 }),
 
@@ -88,22 +88,22 @@ namespace Test.Shared.Suites
                 Cases.Sync(SuiteId, "lrange-negative", "LRange supports negative indices relative to the tail", () =>
                 {
                     ListValue l = new ListValue();
-                    l.RPush("a", "b", "c", "d", "e");
-                    Check.SequenceEqual(new[] { "d", "e" }, l.LRange(-2, -1));
-                    Check.SequenceEqual(new[] { "a", "b", "c", "d", "e" }, l.LRange(0, -1));
+                    l.RPush(Latin1.All("a", "b", "c", "d", "e"));
+                    Check.SequenceEqual(new[] { "d", "e" }, Latin1.Texts(l.LRange(-2, -1)));
+                    Check.SequenceEqual(new[] { "a", "b", "c", "d", "e" }, Latin1.Texts(l.LRange(0, -1)));
                 }),
 
                 Cases.Sync(SuiteId, "lrange-clamped", "LRange clamps out-of-bounds indices", () =>
                 {
                     ListValue l = new ListValue();
-                    l.RPush("a", "b", "c");
-                    Check.SequenceEqual(new[] { "a", "b", "c" }, l.LRange(0, 100));
+                    l.RPush(Latin1.All("a", "b", "c"));
+                    Check.SequenceEqual(new[] { "a", "b", "c" }, Latin1.Texts(l.LRange(0, 100)));
                 }),
 
                 Cases.Sync(SuiteId, "lrange-inverted-empty", "LRange returns empty when start is past stop", () =>
                 {
                     ListValue l = new ListValue();
-                    l.RPush("a", "b", "c");
+                    l.RPush(Latin1.All("a", "b", "c"));
                     Check.Equal(0, l.LRange(2, 1).Length);
                 }),
 

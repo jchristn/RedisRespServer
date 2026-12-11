@@ -43,55 +43,55 @@ namespace Test.Shared.Suites
                 Cases.Sync(SuiteId, "default", "A new JsonValue defaults to an empty object and Json type", () =>
                 {
                     JsonValue j = new JsonValue();
-                    Check.Equal("{}", j.Data);
+                    Check.Equal("{}", Latin1.Text(j.Data));
                     Check.Equal(RedisValueType.Json, j.Type);
                 }),
 
                 Cases.Sync(SuiteId, "null-defaults-empty-object", "Null constructor data defaults to an empty object", () =>
                 {
-                    Check.Equal("{}", new JsonValue(null).Data);
+                    Check.Equal("{}", Latin1.Text(new JsonValue(null).Data));
                 }),
 
                 Cases.Sync(SuiteId, "set-get-root", "JsonSet at root stores the document, JsonGet returns it", () =>
                 {
                     JsonValue j = new JsonValue();
-                    Check.True(j.JsonSet(".", "{\"name\":\"John\"}"));
-                    Check.Equal("{\"name\":\"John\"}", j.JsonGet("."));
+                    Check.True(j.JsonSet(".", Latin1.Bytes("{\"name\":\"John\"}")));
+                    Check.Equal("{\"name\":\"John\"}", Latin1.Text(j.JsonGet(".")));
                 }),
 
                 Cases.Sync(SuiteId, "set-nx-on-empty-succeeds", "JsonSet with NX succeeds when the document is the empty default", () =>
                 {
                     JsonValue j = new JsonValue();
-                    Check.True(j.JsonSet(".", "{\"a\":1}", "NX"));
+                    Check.True(j.JsonSet(".", Latin1.Bytes("{\"a\":1}"), "NX"));
                 }),
 
                 Cases.Sync(SuiteId, "set-nx-on-existing-fails", "JsonSet with NX fails when a real document already exists", () =>
                 {
                     JsonValue j = new JsonValue();
-                    j.JsonSet(".", "{\"a\":1}");
-                    Check.False(j.JsonSet(".", "{\"a\":2}", "NX"));
+                    j.JsonSet(".", Latin1.Bytes("{\"a\":1}"));
+                    Check.False(j.JsonSet(".", Latin1.Bytes("{\"a\":2}"), "NX"));
                 }),
 
                 Cases.Sync(SuiteId, "set-xx-on-empty-fails", "JsonSet with XX fails when no real document exists yet", () =>
                 {
                     JsonValue j = new JsonValue();
-                    Check.False(j.JsonSet(".", "{\"a\":1}", "XX"));
+                    Check.False(j.JsonSet(".", Latin1.Bytes("{\"a\":1}"), "XX"));
                 }),
 
                 Cases.Sync(SuiteId, "set-xx-on-existing-succeeds", "JsonSet with XX succeeds when a real document exists", () =>
                 {
                     JsonValue j = new JsonValue();
-                    j.JsonSet(".", "{\"a\":1}");
-                    Check.True(j.JsonSet(".", "{\"a\":2}", "XX"));
-                    Check.Equal("{\"a\":2}", j.JsonGet("."));
+                    j.JsonSet(".", Latin1.Bytes("{\"a\":1}"));
+                    Check.True(j.JsonSet(".", Latin1.Bytes("{\"a\":2}"), "XX"));
+                    Check.Equal("{\"a\":2}", Latin1.Text(j.JsonGet(".")));
                 }),
 
                 Cases.Sync(SuiteId, "del-resets", "JsonDel resets the document and returns 1", () =>
                 {
                     JsonValue j = new JsonValue();
-                    j.JsonSet(".", "{\"a\":1}");
+                    j.JsonSet(".", Latin1.Bytes("{\"a\":1}"));
                     Check.Equal(1, j.JsonDel("."));
-                    Check.Equal("{}", j.Data);
+                    Check.Equal("{}", Latin1.Text(j.Data));
                 }),
 
                 Cases.Sync(SuiteId, "get-null-path-throws", "JsonGet with a null path throws", () =>
@@ -101,7 +101,7 @@ namespace Test.Shared.Suites
 
                 Cases.Sync(SuiteId, "set-null-path-throws", "JsonSet with a null path throws", () =>
                 {
-                    Check.Throws<ArgumentNullException>(() => new JsonValue().JsonSet(null, "{}"));
+                    Check.Throws<ArgumentNullException>(() => new JsonValue().JsonSet(null, Latin1.Bytes("{}")));
                 }),
 
                 Cases.Sync(SuiteId, "set-null-value-throws", "JsonSet with a null value throws", () =>

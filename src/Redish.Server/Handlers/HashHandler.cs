@@ -2,20 +2,22 @@ namespace Redish.Server.Handlers
 {
     using System;
     using System.Collections.Generic;
-    using System.Linq;
-    using System.Text;
     using RedisResp;
+    using Redish.Server.Commands;
     using Redish.Server.Models;
     using Redish.Server.Storage;
+    using Redish.Server.Utilities;
     using SyslogLogging;
 
     /// <summary>
-    /// Handles Redis hash commands including HSET, HGET, HDEL, HLEN, HSCAN, HEXISTS, HMSET, and HGETALL.
+    /// Handles Redis hash commands (HSET, HMSET, HGET, HGETALL, HDEL, HLEN, HEXISTS, HSCAN).
     /// </summary>
+    /// <remarks>
+    /// Field names are Latin-1 strings (one character per byte); values are byte arrays taken from the request and
+    /// written back to replies as stored.
+    /// </remarks>
     public class HashHandler
     {
-#pragma warning disable CS8600 // Converting null literal or possible null value to non-nullable type.
-#pragma warning disable CS8602 // Dereference of a possibly null reference.
 
         #region Public-Members
 
@@ -36,8 +38,8 @@ namespace Redish.Server.Handlers
         /// Initializes a new instance of the <see cref="HashHandler"/> class.
         /// </summary>
         /// <param name="logging">The logging module.</param>
-        /// <param name="storage">The key-value storage.</param>
-        /// <exception cref="ArgumentNullException">Thrown when any argument is null.</exception>
+        /// <param name="storage">The storage the commands act on.</param>
+        /// <exception cref="ArgumentNullException">Thrown when an argument is null.</exception>
         public HashHandler(LoggingModule logging, StorageBase storage)
         {
             _Logging = logging ?? throw new ArgumentNullException(nameof(logging));
@@ -50,368 +52,291 @@ namespace Redish.Server.Handlers
         #region Public-Methods
 
         /// <summary>
-        /// Handles the HGETALL command.
+        /// HGETALL key: a map of fields to values (an array of pairs in RESP2).
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <param name="respVersion">The RESP protocol version negotiated by the client.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleHgetallCommand(string[] commandArgs, RespVersionEnum respVersion)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleHgetallCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 2)
+            if (args.Count != 2)
             {
-                return "-ERR wrong number of arguments for 'hgetall' command\r\n";
+                RespReplies.WrongArguments(replies, "hgetall");
+                return;
             }
 
-            string key = commandArgs[1];
-            StringBuilder response = new StringBuilder();
-            
-            if (_Storage.TryGetValue(key, out RedisValue redisValue) && !redisValue.IsExpired)
+            if (_Storage.TryGetValue(args.String(1), out RedisValue redisValue) && !redisValue.IsExpired)
             {
-                if (redisValue is HashValue hashValue)
+                if (!(redisValue is HashValue hashValue))
                 {
-                    string[] allFields = hashValue.GetAll();
-                    
-                    if (respVersion == RespVersionEnum.RESP3)
-                    {
-                        // RESP3 Map format (% prefix)
-                        response.Append($"%{allFields.Length / 2}\r\n");
-                        for (int i = 0; i < allFields.Length; i += 2)
-                        {
-                            response.Append($"${allFields[i].Length}\r\n{allFields[i]}\r\n");
-                            response.Append($"${allFields[i + 1].Length}\r\n{allFields[i + 1]}\r\n");
-                        }
-                    }
-                    else
-                    {
-                        // RESP2 Array format (flat array of field-value pairs)
-                        response.Append($"*{allFields.Length}\r\n");
-                        foreach (string item in allFields)
-                        {
-                            response.Append($"${item.Length}\r\n{item}\r\n");
-                        }
-                    }
-
-                    return response.ToString();
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
                 }
-                else
+
+                List<KeyValuePair<string, byte[]>> fields = hashValue.GetAll();
+                replies.AppendMapHeader(fields.Count);
+                foreach (KeyValuePair<string, byte[]> field in fields)
                 {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+                    RespReplies.Bulk(replies, field.Key);
+                    replies.AppendBulk(field.Value);
                 }
+
+                return;
             }
 
-            // Empty array/map for non-existent key
-            if (respVersion == RespVersionEnum.RESP3)
-            {
-                return "%0\r\n";
-            }
-            else
-            {
-                return "*0\r\n";
-            }
+            replies.AppendMapHeader(0);
         }
 
         /// <summary>
-        /// Handles the HSET command.
+        /// HSET key field value [field value ...]: the number of new fields.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleHsetCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleHsetCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length < 4 || commandArgs.Length % 2 != 0)
+            if (args.Count < 4 || args.Count % 2 != 0)
             {
-                return "-ERR wrong number of arguments for 'hset' command\r\n";
+                RespReplies.WrongArguments(replies, "hset");
+                return;
             }
 
-            string key = commandArgs[1];
-            int fieldsAdded = 0;
-
-            // Get or create hash
+            string key = args.String(1);
             HashValue hashValue;
             if (_Storage.TryGetValue(key, out RedisValue existingValue) && !existingValue.IsExpired)
             {
-                if (existingValue is HashValue existing)
+                if (!(existingValue is HashValue existing))
                 {
-                    hashValue = existing;
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
                 }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+
+                hashValue = existing;
             }
             else
             {
                 hashValue = new HashValue();
-                _Storage.AddOrUpdate(key, hashValue, (k, v) => hashValue);
+                HashValue created = hashValue;
+                _Storage.AddOrUpdate(key, created, (k, v) => created);
             }
 
-            // Set field-value pairs
-            for (int i = 2; i < commandArgs.Length; i += 2)
+            int fieldsAdded = 0;
+            for (int i = 2; i < args.Count; i += 2)
             {
-                string field = commandArgs[i];
-                string value = commandArgs[i + 1];
-                
-                bool wasNewField = !hashValue.Fields.ContainsKey(field);
-                hashValue.SetField(field, value);
-                if (wasNewField) fieldsAdded++;
+                if (hashValue.SetField(args.String(i), args.Bytes(i + 1))) fieldsAdded++;
             }
 
-            return $":{fieldsAdded}\r\n";
+            replies.AppendInteger(fieldsAdded);
         }
 
         /// <summary>
-        /// Handles the HGET command.
+        /// HGET key field: the value, or a null bulk string.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleHgetCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleHgetCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 3)
+            if (args.Count != 3)
             {
-                return "-ERR wrong number of arguments for 'hget' command\r\n";
+                RespReplies.WrongArguments(replies, "hget");
+                return;
             }
 
-            string key = commandArgs[1];
-            string field = commandArgs[2];
-
-            if (_Storage.TryGetValue(key, out RedisValue redisValue) && !redisValue.IsExpired)
+            if (_Storage.TryGetValue(args.String(1), out RedisValue redisValue) && !redisValue.IsExpired)
             {
-                if (redisValue is HashValue hashValue)
+                if (!(redisValue is HashValue hashValue))
                 {
-                    string fieldValue = hashValue.GetField(field);
-                    if (fieldValue != null)
-                    {
-                        return $"${fieldValue.Length}\r\n{fieldValue}\r\n";
-                    }
-                    else
-                    {
-                        return "$-1\r\n";
-                    }
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
                 }
-                else
+
+                byte[]? fieldValue = hashValue.GetField(args.String(2));
+                if (fieldValue != null)
                 {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+                    replies.AppendBulk(fieldValue);
+                    return;
                 }
             }
 
-            return "$-1\r\n";
+            replies.AppendNullBulk();
         }
 
         /// <summary>
-        /// Handles the HDEL command.
+        /// HDEL key field [field ...]: the number removed; an emptied hash is deleted.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleHdelCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleHdelCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length < 3)
+            if (args.Count < 3)
             {
-                return "-ERR wrong number of arguments for 'hdel' command\r\n";
+                RespReplies.WrongArguments(replies, "hdel");
+                return;
             }
 
-            string key = commandArgs[1];
+            string key = args.String(1);
             int fieldsRemoved = 0;
-
             if (_Storage.TryGetValue(key, out RedisValue redisValue) && !redisValue.IsExpired)
             {
-                if (redisValue is HashValue hashValue)
+                if (!(redisValue is HashValue hashValue))
                 {
-                    // Remove each specified field
-                    for (int i = 2; i < commandArgs.Length; i++)
-                    {
-                        string field = commandArgs[i];
-                        if (hashValue.RemoveField(field))
-                        {
-                            fieldsRemoved++;
-                        }
-                    }
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
+                }
 
-                    // If hash becomes empty, remove the key
-                    if (hashValue.FieldCount == 0)
-                    {
-                        _Storage.TryRemove(key, out _);
-                    }
-                }
-                else
+                for (int i = 2; i < args.Count; i++)
                 {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+                    if (hashValue.RemoveField(args.String(i))) fieldsRemoved++;
                 }
+
+                if (hashValue.FieldCount == 0) _Storage.TryRemove(key, out _);
             }
 
-            return $":{fieldsRemoved}\r\n";
+            replies.AppendInteger(fieldsRemoved);
         }
 
         /// <summary>
-        /// Handles the HLEN command.
+        /// HLEN key: the number of fields.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleHlenCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleHlenCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 2)
+            if (args.Count != 2)
             {
-                return "-ERR wrong number of arguments for 'hlen' command\r\n";
+                RespReplies.WrongArguments(replies, "hlen");
+                return;
             }
 
-            string key = commandArgs[1];
-
-            if (_Storage.TryGetValue(key, out RedisValue redisValue) && !redisValue.IsExpired)
+            if (_Storage.TryGetValue(args.String(1), out RedisValue redisValue) && !redisValue.IsExpired)
             {
-                if (redisValue is HashValue hashValue)
+                if (!(redisValue is HashValue hashValue))
                 {
-                    int count = hashValue.FieldCount;
-                    return $":{count}\r\n";
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
                 }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+
+                replies.AppendInteger(hashValue.FieldCount);
+                return;
             }
 
-            return ":0\r\n";
+            replies.AppendInteger(0);
         }
 
         /// <summary>
-        /// Handles the HSCAN command.
+        /// HSCAN key cursor [MATCH pattern] [COUNT count]: one page holding the matching fields (the cursor is always 0).
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleHscanCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleHscanCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length < 3)
-                return "-ERR wrong number of arguments for 'hscan' command\r\n";
+            if (args.Count < 3)
+            {
+                RespReplies.WrongArguments(replies, "hscan");
+                return;
+            }
 
-            string key = commandArgs[1];
-            if (!int.TryParse(commandArgs[2], out int cursor))
-                return "-ERR invalid cursor\r\n";
+            if (!args.TryGetInt32(2, out int cursor))
+            {
+                RespReplies.Error(replies, "ERR invalid cursor");
+                return;
+            }
 
-            // Parse optional MATCH and COUNT parameters
             string pattern = "*";
             int count = 10;
-            
-            for (int i = 3; i < commandArgs.Length; i += 2)
+            for (int i = 3; i + 1 < args.Count; i += 2)
             {
-                if (i + 1 >= commandArgs.Length) break;
-                
-                string param = commandArgs[i].ToUpper();
-                if (param == "MATCH")
-                {
-                    pattern = commandArgs[i + 1];
-                }
-                else if (param == "COUNT")
-                {
-                    if (int.TryParse(commandArgs[i + 1], out int c))
-                        count = c;
-                }
+                if (args.Is(i, "MATCH")) pattern = args.String(i + 1);
+                else if (args.Is(i, "COUNT") && args.TryGetInt32(i + 1, out int c)) count = c;
             }
 
-            if (!_Storage.TryGetValue(key, out RedisValue value) || value.IsExpired)
+            if (!_Storage.TryGetValue(args.String(1), out RedisValue value) || value.IsExpired)
             {
-                return "*2\r\n$1\r\n0\r\n*0\r\n";
+                RespReplies.ScanHeader(replies, 0, 0);
+                return;
             }
 
             if (!(value is HashValue hashValue))
             {
-                return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+                RespReplies.Error(replies, RespReplies.WrongType);
+                return;
             }
 
-            List<KeyValuePair<string, string>> fields = hashValue.Fields.ToList();
-            List<KeyValuePair<string, string>> matchingFields = new List<KeyValuePair<string, string>>();
-
-            // Simple pattern matching (supports * wildcard)
-            foreach (KeyValuePair<string, string> field in fields)
+            List<KeyValuePair<string, byte[]>> matching = new List<KeyValuePair<string, byte[]>>();
+            foreach (KeyValuePair<string, byte[]> field in hashValue.Fields)
             {
-                if (IsPatternMatch(field.Key, pattern))
-                {
-                    matchingFields.Add(field);
-                }
+                if (matching.Count >= count) break;
+                if (IsPatternMatch(field.Key, pattern)) matching.Add(field);
             }
 
-            // For simplicity, return all matching fields (cursor always 0)
-            List<KeyValuePair<string, string>> resultFields = matchingFields.Take(count).ToList();
-            
-            // Build RESP response: *2\r\n$cursor\r\n*array_of_fields\r\n
-            StringBuilder response = new StringBuilder();
-            response.Append("*2\r\n");
-            response.Append("$1\r\n0\r\n"); // Next cursor (0 = scan complete)
-            
-            response.Append($"*{resultFields.Count * 2}\r\n");
-            foreach (KeyValuePair<string, string> field in resultFields)
+            RespReplies.ScanHeader(replies, 0, matching.Count * 2);
+            foreach (KeyValuePair<string, byte[]> field in matching)
             {
-                response.Append($"${field.Key.Length}\r\n{field.Key}\r\n");
-                response.Append($"${field.Value.Length}\r\n{field.Value}\r\n");
+                RespReplies.Bulk(replies, field.Key);
+                replies.AppendBulk(field.Value);
             }
-
-            return response.ToString();
         }
 
         /// <summary>
-        /// Handles the HEXISTS command.
+        /// HEXISTS key field: 1 or 0.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleHexistsCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleHexistsCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length != 3)
-                return "-ERR wrong number of arguments for 'hexists' command\r\n";
-
-            string key = commandArgs[1];
-            string field = commandArgs[2];
-
-            if (!_Storage.TryGetValue(key, out RedisValue value) || value.IsExpired)
+            if (args.Count != 3)
             {
-                return ":0\r\n";
+                RespReplies.WrongArguments(replies, "hexists");
+                return;
+            }
+
+            if (!_Storage.TryGetValue(args.String(1), out RedisValue value) || value.IsExpired)
+            {
+                replies.AppendInteger(0);
+                return;
             }
 
             if (!(value is HashValue hashValue))
             {
-                return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+                RespReplies.Error(replies, RespReplies.WrongType);
+                return;
             }
 
-            bool exists = hashValue.Fields.ContainsKey(field);
-            return $":{(exists ? 1 : 0)}\r\n";
+            replies.AppendInteger(hashValue.Fields.ContainsKey(args.String(2)) ? 1 : 0);
         }
 
         /// <summary>
-        /// Handles the HMSET command.
+        /// HMSET key field value [field value ...]: OK.
         /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleHmsetCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleHmsetCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs.Length < 4 || (commandArgs.Length - 2) % 2 != 0)
-                return "-ERR wrong number of arguments for 'hmset' command\r\n";
+            if (args.Count < 4 || (args.Count - 2) % 2 != 0)
+            {
+                RespReplies.WrongArguments(replies, "hmset");
+                return;
+            }
 
-            string key = commandArgs[1];
-            
-            // Get or create hash
+            string key = args.String(1);
             HashValue hashValue;
             if (_Storage.TryGetValue(key, out RedisValue? existingValue))
             {
-                if (existingValue is HashValue existing)
+                if (!(existingValue is HashValue existing))
                 {
-                    hashValue = existing;
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
                 }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+
+                hashValue = existing;
             }
             else
             {
                 hashValue = new HashValue();
-                _Storage.AddOrUpdate(key, hashValue, (k, v) => hashValue);
+                HashValue created = hashValue;
+                _Storage.AddOrUpdate(key, created, (k, v) => created);
             }
 
-            // Set field-value pairs
-            int pairCount = (commandArgs.Length - 2) / 2;
-            for (int i = 0; i < pairCount; i++)
-            {
-                string field = commandArgs[2 + i * 2];
-                string value = commandArgs[3 + i * 2];
-                hashValue.SetField(field, value);
-            }
-
-            return "+OK\r\n";
+            for (int i = 2; i < args.Count; i += 2) hashValue.SetField(args.String(i), args.Bytes(i + 1));
+            RespReplies.Status(replies, "OK");
         }
 
         #endregion
@@ -419,29 +344,28 @@ namespace Redish.Server.Handlers
 
         #region Private-Methods
 
-        private bool IsPatternMatch(string text, string pattern)
+        private static bool IsPatternMatch(string text, string pattern)
         {
             if (pattern == "*") return true;
             if (pattern == text) return true;
-            
-            // Simple wildcard matching
-            if (pattern.Contains("*"))
+
+            // Simple wildcard matching: one '*' between a prefix and a suffix.
+            if (pattern.Contains('*'))
             {
                 string[] parts = pattern.Split('*');
                 if (parts.Length == 2)
                 {
                     string prefix = parts[0];
                     string suffix = parts[1];
-                    return text.StartsWith(prefix) && text.EndsWith(suffix) && text.Length >= prefix.Length + suffix.Length;
+                    return text.StartsWith(prefix, StringComparison.Ordinal) && text.EndsWith(suffix, StringComparison.Ordinal)
+                        && text.Length >= prefix.Length + suffix.Length;
                 }
             }
-            
+
             return false;
         }
 
         #endregion
 
-#pragma warning restore CS8602 // Dereference of a possibly null reference.
-#pragma warning restore CS8600 // Converting null literal or possible null value to non-nullable type.
     }
 }

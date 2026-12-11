@@ -58,7 +58,7 @@ cd Redish.Server
 dotnet run
 ```
 
-The server listens on port 6379 and supports 79 commands across strings, hashes, lists, sets, sorted sets, JSON, and
+The server listens on port 6379 and supports 81 commands across strings, hashes, lists, sets, sorted sets, JSON, and
 streams, in 16 logical databases. `redish.json` (read from the working directory, and written with defaults when
 missing) sets the port, `MaxBulkLength`, `Tls` (a .pfx certificate file and password), users, storage (RAM or
 SQLite), logging, and telemetry. See [Redish.Server: users and storage](#redishserver-users-and-storage).
@@ -148,6 +148,49 @@ when nothing changes.
 `INFO persistence` reports the mode (`redish_storage_mode:ram` or `sqlite`) and, in SQLite mode, the database path,
 file and write-ahead-log sizes, stored rows, pending writes, and the value cache's usage, entries, hits, misses,
 evictions, and hit ratio. The dashboard's Overview page shows the same figures.
+
+### Values are bytes
+
+Every value is binary safe and stays a byte array from the request to the reply. String values, hash field values,
+list elements, set and sorted-set members, stream field values, and JSON documents are stored as `byte[]`. A handler
+takes a value with `RespRequest.TakeArgument`, which hands over the array the library received a value of 16 KiB or
+more into, so a large `SET` stores that array with no copy; `GET` appends the stored array to the reply buffer, which
+writes a value of 64 KiB or more straight from it. Stored arrays are therefore never changed in place: `APPEND`,
+`SETRANGE`, the counters, and every other update store a new array.
+
+Keys stay strings, decoded as Latin-1 (one character per byte, so any key round-trips exactly): they are small, and
+are used as dictionary keys, for glob matching, ACL key patterns, lock striping, and the SQLite key column. Hash and
+stream field names and stream ids are Latin-1 strings for the same reasons. Set and sorted-set members are bytes,
+compared by content; members with equal scores sort by their bytes, as in Redis. Counters and scores are parsed from
+the bytes with Redis's rules and error texts (no plus sign, spaces, or leading zeros in an integer; overflow is an
+error).
+
+The SQLite value format is unchanged: v0.5.0 wrote values whose characters were bytes as those bytes, which is what
+v0.6.0 writes, so existing database files are read as they are.
+
+### Embedding Redish
+
+`RedishServer` can run inside another process. Besides `StartAsync`, `Stop`, and `Dispose`, it offers direct access to
+the selected database for string values:
+
+```csharp
+using (RedishServer server = new RedishServer(settings, logging))
+{
+    await server.StartAsync();
+
+    server.Set("image", pngBytes);              // stored as given: do not change the array afterwards
+    byte[]? image = server.Get("image");        // the stored array, not a copy: do not change it
+    server.Set("greeting", "héllo");              // text is stored as UTF-8
+    string? greeting = server.GetString("greeting");
+
+    bool exists = server.Exists("image");
+    bool removed = server.Delete("image");
+    string[] keys = server.Keys("user:*");
+}
+```
+
+`Set`, `Delete`, and `FlushDatabase` commit at once. Keys are Latin-1 strings, as clients see them: a key a client
+sends as the UTF-8 bytes of `café` is the string `"caf\u00C3\u00A9"` here.
 
 ### Dashboard login
 
@@ -757,13 +800,14 @@ public enum RedisValueType
 ```
 
 Each `RedisValue` carries its expiration: `ExpiresAt`, `IsExpired`, `GetTtl()`, `SetExpiration(seconds)`, and
-`RemoveExpiration()`. The concrete types (`StringValue`, `HashValue`, and so on) are in `Redish.Server.Models`.
+`RemoveExpiration()`. The concrete types (`StringValue`, `HashValue`, and so on) are in `Redish.Server.Models`; they
+hold their values as byte arrays (see [Values are bytes](#values-are-bytes)).
 
 ## Sample Projects
 
 The repository includes several working examples:
 
-- **Redish.Server** - Redis-compatible server with 79 commands, users and permissions (Redis ACL semantics),
+- **Redish.Server** - Redis-compatible server with 81 commands, users and permissions (Redis ACL semantics),
   RAM or SQLite storage, 16 logical databases, TLS, and telemetry, built on `RespInterface` with Redis framing and
   batched replies
 - **Sample.RedisInterface** - Basic Redis server using `RespInterface`
@@ -829,7 +873,7 @@ suite ids to run only those. Time and allocation limits apply to Release builds.
 
 - .NET 8.0 SDK or later
 - Core library depends only on Microsoft BCL packages (System.Diagnostics.DiagnosticSource, System.Text.Encoding.CodePages)
-- Redish.Server uses SerializationHelper (2.1.0), SyslogLogging (2.3.1), and Radiant (0.1.2)
+- Redish.Server uses the RedisRespServer package (0.6.0), SerializationHelper (2.1.0), SyslogLogging (2.3.1), and Radiant (0.1.2)
 - Tests use Touchstone 0.2.0 (console runner, xUnit 2.9.3 and NUnit 5 adapters) and StackExchange.Redis 3.3.1
 - Optional: Docker, for the pinned Redis the protocol tests compare against
 

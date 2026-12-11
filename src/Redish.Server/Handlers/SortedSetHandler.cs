@@ -1,270 +1,251 @@
 namespace Redish.Server.Handlers
 {
     using System;
-    using System.Collections.Concurrent;
-    using System.Linq;
-    using System.Text;
+    using System.Collections.Generic;
     using RedisResp;
+    using Redish.Server.Commands;
     using Redish.Server.Models;
     using Redish.Server.Storage;
+    using Redish.Server.Utilities;
     using SyslogLogging;
 
     /// <summary>
-    /// Handles Redis Sorted Set data type commands including ZADD, ZREM, ZSCORE, ZCARD, ZRANGE, and ZINCRBY.
+    /// Handles Redis sorted-set commands (ZADD, ZREM, ZSCORE, ZCARD, ZRANGE, ZINCRBY). Members are byte arrays compared
+    /// by content; scores are parsed from the request bytes with Redis's rules.
     /// </summary>
-    /// <remarks>
-    /// This class provides implementations for all Redis Sorted Set operations, managing the storage and retrieval
-    /// of sorted set values with proper error handling and RESP protocol formatting.
-    /// </remarks>
     public class SortedSetHandler
     {
+
+        #region Public-Members
+
+        #endregion
+
+
+        #region Private-Members
+
         private readonly StorageBase _Storage;
         private readonly LoggingModule _Logging;
+
+        #endregion
+
+
+        #region Constructors-and-Factories
 
         /// <summary>
         /// Initializes a new instance of the <see cref="SortedSetHandler"/> class.
         /// </summary>
-        /// <param name="logging">The logging instance for operation tracking.</param>
-        /// <param name="storage">The storage instance for Redis values.</param>
-        /// <exception cref="ArgumentNullException">Thrown when storage or logging is null.</exception>
+        /// <param name="logging">The logging module.</param>
+        /// <param name="storage">The storage the commands act on.</param>
+        /// <exception cref="ArgumentNullException">Thrown when an argument is null.</exception>
         public SortedSetHandler(LoggingModule logging, StorageBase storage)
         {
             _Logging = logging ?? throw new ArgumentNullException(nameof(logging));
             _Storage = storage ?? throw new ArgumentNullException(nameof(storage));
         }
 
+        #endregion
+
+
+        #region Public-Methods
+
         /// <summary>
-        /// Handles the ZADD command to add members with scores to a sorted set.
+        /// ZADD key score member [score member ...]: the number of new members. Every score is checked before any
+        /// member is added, as Redis does.
         /// </summary>
-        /// <param name="commandArgs">The command arguments including the key, scores, and members to add.</param>
-        /// <returns>A RESP-formatted response indicating the number of members added.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleZaddCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleZaddCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
-
-            if (commandArgs.Length < 4 || (commandArgs.Length - 2) % 2 != 0)
-                return "-ERR wrong number of arguments for 'zadd' command\r\n";
-
-            string key = commandArgs[1];
-            object[] scoreMembers = commandArgs.Skip(2).Cast<object>().ToArray();
-            
-            SortedSetValue sortedSetValue;
-            if (_Storage.TryGetValue(key, out RedisValue existingValue) && !existingValue.IsExpired)
+            if (args.Count < 4 || (args.Count - 2) % 2 != 0)
             {
-                if (existingValue is SortedSetValue existing)
-                    sortedSetValue = existing;
-                else
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-            }
-            else
-            {
-                sortedSetValue = new SortedSetValue();
-                _Storage.AddOrUpdate(key, sortedSetValue, (k, v) => sortedSetValue);
+                RespReplies.WrongArguments(replies, "zadd");
+                return;
             }
 
-            try
+            double[] scores = new double[(args.Count - 2) / 2];
+            for (int i = 0; i < scores.Length; i++)
             {
-                int added = sortedSetValue.ZAdd(scoreMembers);
-                return $":{added}\r\n";
+                if (!args.TryGetDouble(2 + i * 2, out scores[i]))
+                {
+                    RespReplies.Error(replies, RespReplies.NotFloat);
+                    return;
+                }
             }
-            catch
+
+            SortedSetValue? sortedSetValue = GetOrCreate(args.String(1), replies);
+            if (sortedSetValue == null) return;
+
+            int added = 0;
+            for (int i = 0; i < scores.Length; i++)
             {
-                return "-ERR value is not a valid float\r\n";
+                if (sortedSetValue.ZAdd(scores[i], args.Bytes(3 + i * 2))) added++;
+            }
+
+            replies.AppendInteger(added);
+        }
+
+        /// <summary>
+        /// ZREM key member [member ...]: the number removed.
+        /// </summary>
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleZremCommand(CommandArguments args, RespReplyBuffer replies)
+        {
+            if (args.Count < 3)
+            {
+                RespReplies.WrongArguments(replies, "zrem");
+                return;
+            }
+
+            SortedSetValue? sortedSetValue = Find(args.String(1), replies, out bool failed);
+            if (failed) return;
+            if (sortedSetValue == null)
+            {
+                replies.AppendInteger(0);
+                return;
+            }
+
+            byte[][] members = new byte[args.Count - 2][];
+            for (int i = 2; i < args.Count; i++) members[i - 2] = args.Bytes(i);
+            replies.AppendInteger(sortedSetValue.ZRem(members));
+        }
+
+        /// <summary>
+        /// ZSCORE key member: the score as a bulk string, or a null bulk string.
+        /// </summary>
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleZscoreCommand(CommandArguments args, RespReplyBuffer replies)
+        {
+            if (args.Count != 3)
+            {
+                RespReplies.WrongArguments(replies, "zscore");
+                return;
+            }
+
+            SortedSetValue? sortedSetValue = Find(args.String(1), replies, out bool failed);
+            if (failed) return;
+            double? score = sortedSetValue?.ZScore(args.Bytes(2));
+            if (score.HasValue) RespReplies.BulkScore(replies, score.Value);
+            else replies.AppendNullBulk();
+        }
+
+        /// <summary>
+        /// ZCARD key: the number of members.
+        /// </summary>
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleZcardCommand(CommandArguments args, RespReplyBuffer replies)
+        {
+            if (args.Count != 2)
+            {
+                RespReplies.WrongArguments(replies, "zcard");
+                return;
+            }
+
+            SortedSetValue? sortedSetValue = Find(args.String(1), replies, out bool failed);
+            if (failed) return;
+            replies.AppendInteger(sortedSetValue?.ZCard() ?? 0);
+        }
+
+        /// <summary>
+        /// ZRANGE key start stop [WITHSCORES]: the members by rank, each followed by its score when asked.
+        /// </summary>
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleZrangeCommand(CommandArguments args, RespReplyBuffer replies)
+        {
+            if (args.Count < 4)
+            {
+                RespReplies.WrongArguments(replies, "zrange");
+                return;
+            }
+
+            if (!args.TryGetIndex(2, out int start) || !args.TryGetIndex(3, out int stop))
+            {
+                RespReplies.Error(replies, RespReplies.NotInteger);
+                return;
+            }
+
+            bool withScores = args.Count > 4 && args.Is(4, "WITHSCORES");
+            SortedSetValue? sortedSetValue = Find(args.String(1), replies, out bool failed);
+            if (failed) return;
+            if (sortedSetValue == null)
+            {
+                replies.AppendArrayHeader(0);
+                return;
+            }
+
+            List<KeyValuePair<byte[], double>> range = sortedSetValue.ZRange(start, stop);
+            replies.AppendArrayHeader(withScores ? range.Count * 2 : range.Count);
+            foreach (KeyValuePair<byte[], double> entry in range)
+            {
+                replies.AppendBulk(entry.Key);
+                if (withScores) RespReplies.BulkScore(replies, entry.Value);
             }
         }
 
         /// <summary>
-        /// Handles the ZREM command to remove members from a sorted set.
+        /// ZINCRBY key increment member: the new score as a bulk string.
         /// </summary>
-        /// <param name="commandArgs">The command arguments including the key and members to remove.</param>
-        /// <returns>A RESP-formatted response indicating the number of members removed.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleZremCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleZincrbyCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
-
-            if (commandArgs.Length < 3)
-                return "-ERR wrong number of arguments for 'zrem' command\r\n";
-
-            string key = commandArgs[1];
-            string[] members = commandArgs.Skip(2).ToArray();
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
+            if (args.Count != 4)
             {
-                if (value is SortedSetValue sortedSetValue)
-                {
-                    int removed = sortedSetValue.ZRem(members);
-                    return $":{removed}\r\n";
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+                RespReplies.WrongArguments(replies, "zincrby");
+                return;
             }
-            else
+
+            if (!args.TryGetDouble(2, out double increment))
             {
-                return ":0\r\n";
+                RespReplies.Error(replies, RespReplies.NotFloat);
+                return;
             }
+
+            SortedSetValue? sortedSetValue = GetOrCreate(args.String(1), replies);
+            if (sortedSetValue == null) return;
+
+            byte[] member = args.Bytes(3);
+            double current = sortedSetValue.ZScore(member) ?? 0;
+            if (double.IsNaN(current + increment))
+            {
+                RespReplies.Error(replies, "ERR resulting score is not a number (NaN)");
+                return;
+            }
+
+            RespReplies.BulkScore(replies, sortedSetValue.ZIncrBy(increment, member));
         }
 
-        /// <summary>
-        /// Handles the ZSCORE command to get the score of a member in a sorted set.
-        /// </summary>
-        /// <param name="commandArgs">The command arguments including the key and member.</param>
-        /// <returns>A RESP-formatted response with the member's score or nil if not found.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleZscoreCommand(string[] commandArgs)
+        #endregion
+
+
+        #region Private-Methods
+
+        private SortedSetValue? Find(string key, RespReplyBuffer replies, out bool failed)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
+            failed = false;
+            if (!_Storage.TryGetValue(key, out RedisValue value) || value.IsExpired) return null;
+            if (value is SortedSetValue sortedSetValue) return sortedSetValue;
 
-            if (commandArgs.Length != 3)
-                return "-ERR wrong number of arguments for 'zscore' command\r\n";
-
-            string key = commandArgs[1];
-            string member = commandArgs[2];
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
-            {
-                if (value is SortedSetValue sortedSetValue)
-                {
-                    double? score = sortedSetValue.ZScore(member);
-                    if (score.HasValue)
-                    {
-                        return $"${score.Value.ToString().Length}\r\n{score.Value}\r\n";
-                    }
-                    else
-                    {
-                        return "$-1\r\n";
-                    }
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
-            }
-            else
-            {
-                return "$-1\r\n";
-            }
+            RespReplies.Error(replies, RespReplies.WrongType);
+            failed = true;
+            return null;
         }
 
-        /// <summary>
-        /// Handles the ZCARD command to get the cardinality (number of elements) of a sorted set.
-        /// </summary>
-        /// <param name="commandArgs">The command arguments including the key.</param>
-        /// <returns>A RESP-formatted response with the number of elements in the sorted set.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleZcardCommand(string[] commandArgs)
+        private SortedSetValue? GetOrCreate(string key, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
+            SortedSetValue? existing = Find(key, replies, out bool failed);
+            if (failed) return null;
+            if (existing != null) return existing;
 
-            if (commandArgs.Length != 2)
-                return "-ERR wrong number of arguments for 'zcard' command\r\n";
-
-            string key = commandArgs[1];
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
-            {
-                if (value is SortedSetValue sortedSetValue)
-                {
-                    int count = sortedSetValue.ZCard();
-                    return $":{count}\r\n";
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
-            }
-            else
-            {
-                return ":0\r\n";
-            }
+            SortedSetValue created = new SortedSetValue();
+            _Storage.AddOrUpdate(key, created, (k, v) => created);
+            return created;
         }
 
-        /// <summary>
-        /// Handles the ZRANGE command to get members from a sorted set by rank range.
-        /// </summary>
-        /// <param name="commandArgs">The command arguments including the key, start, stop, and optional WITHSCORES.</param>
-        /// <returns>A RESP-formatted response with the members in the specified range.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleZrangeCommand(string[] commandArgs)
-        {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
+        #endregion
 
-            if (commandArgs.Length < 4)
-                return "-ERR wrong number of arguments for 'zrange' command\r\n";
-
-            string key = commandArgs[1];
-            if (!int.TryParse(commandArgs[2], out int start) || !int.TryParse(commandArgs[3], out int stop))
-                return "-ERR value is not an integer or out of range\r\n";
-            
-            bool withScores = commandArgs.Length > 4 && commandArgs[4].ToUpper() == "WITHSCORES";
-
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
-            {
-                if (value is SortedSetValue sortedSetValue)
-                {
-                    string[] range = sortedSetValue.ZRange(start, stop, withScores);
-                    StringBuilder response = new StringBuilder();
-                    response.Append($"*{range.Length}\r\n");
-                    foreach (string item in range)
-                    {
-                        response.Append($"${item.Length}\r\n{item}\r\n");
-                    }
-                    return response.ToString();
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
-            }
-            else
-            {
-                return "*0\r\n";
-            }
-        }
-
-        /// <summary>
-        /// Handles the ZINCRBY command to increment the score of a member in a sorted set.
-        /// </summary>
-        /// <param name="commandArgs">The command arguments including the key, increment, and member.</param>
-        /// <returns>A RESP-formatted response with the new score of the member.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleZincrbyCommand(string[] commandArgs)
-        {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
-
-            if (commandArgs.Length != 4)
-                return "-ERR wrong number of arguments for 'zincrby' command\r\n";
-
-            string key = commandArgs[1];
-            if (!double.TryParse(commandArgs[2], out double increment))
-                return "-ERR value is not a valid float\r\n";
-            string member = commandArgs[3];
-            
-            SortedSetValue sortedSetValue;
-            if (_Storage.TryGetValue(key, out RedisValue existingValue) && !existingValue.IsExpired)
-            {
-                if (existingValue is SortedSetValue existing)
-                    sortedSetValue = existing;
-                else
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-            }
-            else
-            {
-                sortedSetValue = new SortedSetValue();
-                _Storage.AddOrUpdate(key, sortedSetValue, (k, v) => sortedSetValue);
-            }
-
-            double newScore = sortedSetValue.ZIncrBy(increment, member);
-            return $"${newScore.ToString().Length}\r\n{newScore}\r\n";
-        }
     }
 }

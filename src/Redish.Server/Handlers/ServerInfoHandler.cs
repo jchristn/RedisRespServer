@@ -4,6 +4,8 @@ namespace Redish.Server.Handlers
     using System.Collections.Generic;
     using System.Globalization;
     using System.Text;
+    using RedisResp;
+    using Redish.Server.Commands;
     using Redish.Server.Settings;
     using Redish.Server.Storage.Sqlite;
     using Redish.Server.Utilities;
@@ -90,11 +92,31 @@ namespace Redish.Server.Handlers
         /// <c>all</c> or <c>everything</c>, every section is returned. Unknown sections are ignored, as in Redis.
         /// </summary>
         /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleInfoCommand(string[] commandArgs)
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleInfoCommand(CommandArguments commandArgs, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, InfoReply(commandArgs));
+        }
+
+        /// <summary>
+        /// Handles the DBSIZE command.
+        /// </summary>
+        /// <param name="commandArgs">The command name followed by its arguments.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleDbsizeCommand(CommandArguments commandArgs, RespReplyBuffer replies)
+        {
+            RespReplies.Raw(replies, DbsizeReply(commandArgs));
+        }
+
+        #endregion
+
+
+        #region Private-Methods
+
+        private string InfoReply(CommandArguments commandArgs)
         {
             List<string> sections = new List<string>();
-            for (int i = 1; i < commandArgs.Length; i++)
+            for (int i = 1; i < commandArgs.Count; i++)
             {
                 string requested = commandArgs[i].ToLowerInvariant();
                 if (requested == "default" || requested == "all" || requested == "everything")
@@ -126,21 +148,11 @@ namespace Redish.Server.Handlers
             return $"${infoWire.Length}\r\n{infoWire}\r\n";
         }
 
-        /// <summary>
-        /// Handles the DBSIZE command.
-        /// </summary>
-        /// <param name="commandArgs">The command name followed by its arguments.</param>
-        /// <returns>The RESP-encoded reply.</returns>
-        public string HandleDbsizeCommand(string[] commandArgs)
+        private string DbsizeReply(CommandArguments commandArgs)
         {
             int count = _KeyCount();
             return $":{count}\r\n";
         }
-
-        #endregion
-
-
-        #region Private-Methods
 
         private void AppendSection(StringBuilder info, string section)
         {

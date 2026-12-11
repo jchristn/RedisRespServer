@@ -1,337 +1,285 @@
 namespace Redish.Server.Handlers
 {
     using System;
-    using System.Collections.Concurrent;
-    using System.Linq;
+    using System.Collections.Generic;
     using System.Text;
     using RedisResp;
+    using Redish.Server.Commands;
     using Redish.Server.Models;
     using Redish.Server.Storage;
+    using Redish.Server.Utilities;
     using SyslogLogging;
 
     /// <summary>
-    /// Handles Redis Stream data type commands including XADD, XRANGE, XLEN, XDEL, and XINFO.
+    /// Handles Redis stream commands (XADD, XRANGE, XLEN, XDEL, XINFO). Field values are byte arrays taken from the
+    /// request; field names and ids are Latin-1 strings.
     /// </summary>
-    /// <remarks>
-    /// This class provides implementations for Redis Stream operations, managing the storage and retrieval
-    /// of stream values with proper error handling and RESP protocol formatting.
-    /// </remarks>
     public class StreamHandler
     {
+
+        #region Public-Members
+
+        #endregion
+
+
+        #region Private-Members
+
         private readonly StorageBase _Storage;
         private readonly LoggingModule _Logging;
+
+        #endregion
+
+
+        #region Constructors-and-Factories
 
         /// <summary>
         /// Initializes a new instance of the <see cref="StreamHandler"/> class.
         /// </summary>
-        /// <param name="logging">The logging instance for operation tracking.</param>
-        /// <param name="storage">The storage instance for Redis values.</param>
-        /// <exception cref="ArgumentNullException">Thrown when storage or logging is null.</exception>
+        /// <param name="logging">The logging module.</param>
+        /// <param name="storage">The storage the commands act on.</param>
+        /// <exception cref="ArgumentNullException">Thrown when an argument is null.</exception>
         public StreamHandler(LoggingModule logging, StorageBase storage)
         {
             _Logging = logging ?? throw new ArgumentNullException(nameof(logging));
             _Storage = storage ?? throw new ArgumentNullException(nameof(storage));
         }
 
+        #endregion
+
+
+        #region Public-Methods
+
         /// <summary>
-        /// Handles the XADD command to add entries to a stream.
+        /// XADD key id field value [field value ...]: the entry's id.
         /// </summary>
-        /// <param name="commandArgs">The command arguments including the key, entry ID, and field-value pairs.</param>
-        /// <returns>A RESP-formatted response with the entry ID that was added.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleXaddCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleXaddCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
+            if (args.Count < 4 || (args.Count - 3) % 2 != 0)
+            {
+                RespReplies.WrongArguments(replies, "xadd");
+                return;
+            }
 
-            if (commandArgs.Length < 4 || (commandArgs.Length - 3) % 2 != 0)
-                return "-ERR wrong number of arguments for 'xadd' command\r\n";
-
-            string key = commandArgs[1];
-            string id = commandArgs[2];
-            string[] fields = commandArgs.Skip(3).ToArray();
-            
+            string key = args.String(1);
             StreamValue streamValue;
             if (_Storage.TryGetValue(key, out RedisValue existingValue) && !existingValue.IsExpired)
             {
-                if (existingValue is StreamValue existing)
-                    streamValue = existing;
-                else
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+                if (!(existingValue is StreamValue existing))
+                {
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
+                }
+
+                streamValue = existing;
             }
             else
             {
                 streamValue = new StreamValue();
-                _Storage.AddOrUpdate(key, streamValue, (k, v) => streamValue);
+                StreamValue created = streamValue;
+                _Storage.AddOrUpdate(key, created, (k, v) => created);
+            }
+
+            int pairs = (args.Count - 3) / 2;
+            List<string> names = new List<string>(pairs);
+            List<byte[]> values = new List<byte[]>(pairs);
+            for (int i = 3; i < args.Count; i += 2)
+            {
+                names.Add(args.String(i));
+                values.Add(args.Bytes(i + 1));
             }
 
             try
             {
-                string actualId = streamValue.XAdd(id, fields);
-                return $"${actualId.Length}\r\n{actualId}\r\n";
+                RespReplies.Bulk(replies, streamValue.XAdd(args.String(2), names, values));
             }
             catch (Exception ex)
             {
-                return $"-ERR {ex.Message}\r\n";
+                RespReplies.Error(replies, "ERR " + ex.Message);
             }
         }
 
         /// <summary>
-        /// Handles the XRANGE command to get entries from a stream within a range.
+        /// XRANGE key start end [COUNT count]: the entries, each an id and its field and value pairs.
         /// </summary>
-        /// <param name="commandArgs">The command arguments including the key, start, end, and optional count.</param>
-        /// <returns>A RESP-formatted response with the entries in the specified range.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleXrangeCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleXrangeCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
-
-            if (commandArgs.Length < 4)
-                return "-ERR wrong number of arguments for 'xrange' command\r\n";
-
-            string key = commandArgs[1];
-            string start = commandArgs[2];
-            string end = commandArgs[3];
-            int count = commandArgs.Length > 4 && commandArgs[4].ToUpper() == "COUNT" && commandArgs.Length > 5 ? 
-                (int.TryParse(commandArgs[5], out int c) ? c : -1) : -1;
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
+            if (args.Count < 4)
             {
-                if (value is StreamValue streamValue)
+                RespReplies.WrongArguments(replies, "xrange");
+                return;
+            }
+
+            int count = -1;
+            if (args.Count > 5 && args.Is(4, "COUNT") && !args.TryGetInt32(5, out count)) count = -1;
+
+            if (_Storage.TryGetValue(args.String(1), out RedisValue value) && !value.IsExpired)
+            {
+                if (!(value is StreamValue streamValue))
                 {
-                    StreamEntry[] entries = streamValue.XRange(start, end, count);
-                    StringBuilder response = new StringBuilder();
-                    response.Append($"*{entries.Length}\r\n");
-                    foreach (StreamEntry entry in entries)
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
+                }
+
+                StreamEntry[] entries = streamValue.XRange(args.String(2), args.String(3), count);
+                replies.AppendArrayHeader(entries.Length);
+                foreach (StreamEntry entry in entries)
+                {
+                    replies.AppendArrayHeader(2);
+                    RespReplies.Bulk(replies, entry.Id);
+                    replies.AppendArrayHeader(entry.Fields.Count * 2);
+                    foreach (KeyValuePair<string, byte[]> field in entry.Fields)
                     {
-                        response.Append($"*2\r\n"); // Entry array: [id, fields]
-                        response.Append($"${entry.Id.Length}\r\n{entry.Id}\r\n");
-                        
-                        response.Append($"*{entry.Fields.Count * 2}\r\n"); // Fields array
-                        foreach (System.Collections.Generic.KeyValuePair<string, string> field in entry.Fields)
-                        {
-                            response.Append($"${field.Key.Length}\r\n{field.Key}\r\n");
-                            response.Append($"${field.Value.Length}\r\n{field.Value}\r\n");
-                        }
+                        RespReplies.Bulk(replies, field.Key);
+                        replies.AppendBulk(field.Value);
                     }
-                    return response.ToString();
                 }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+
+                return;
             }
-            else
-            {
-                return "*0\r\n";
-            }
+
+            replies.AppendArrayHeader(0);
         }
 
         /// <summary>
-        /// Handles the XLEN command to get the length of a stream.
+        /// XLEN key: the number of entries.
         /// </summary>
-        /// <param name="commandArgs">The command arguments including the key.</param>
-        /// <returns>A RESP-formatted response with the number of entries in the stream.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleXlenCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleXlenCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
-
-            if (commandArgs.Length != 2)
-                return "-ERR wrong number of arguments for 'xlen' command\r\n";
-
-            string key = commandArgs[1];
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
+            if (args.Count != 2)
             {
-                if (value is StreamValue streamValue)
-                {
-                    int length = streamValue.XLen();
-                    return $":{length}\r\n";
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+                RespReplies.WrongArguments(replies, "xlen");
+                return;
             }
-            else
+
+            if (_Storage.TryGetValue(args.String(1), out RedisValue value) && !value.IsExpired)
             {
-                return ":0\r\n";
+                if (!(value is StreamValue streamValue))
+                {
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
+                }
+
+                replies.AppendInteger(streamValue.XLen());
+                return;
             }
+
+            replies.AppendInteger(0);
         }
 
         /// <summary>
-        /// Handles the XDEL command to delete entries from a stream.
+        /// XDEL key id [id ...]: the number removed.
         /// </summary>
-        /// <param name="commandArgs">The command arguments including the key and entry IDs to delete.</param>
-        /// <returns>A RESP-formatted response indicating the number of entries deleted.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleXdelCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleXdelCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
-
-            if (commandArgs.Length < 3)
-                return "-ERR wrong number of arguments for 'xdel' command\r\n";
-
-            string key = commandArgs[1];
-            string[] ids = commandArgs.Skip(2).ToArray();
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
+            if (args.Count < 3)
             {
-                if (value is StreamValue streamValue)
-                {
-                    int deleted = streamValue.XDel(ids);
-                    return $":{deleted}\r\n";
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+                RespReplies.WrongArguments(replies, "xdel");
+                return;
             }
-            else
+
+            if (_Storage.TryGetValue(args.String(1), out RedisValue value) && !value.IsExpired)
             {
-                return ":0\r\n";
+                if (!(value is StreamValue streamValue))
+                {
+                    RespReplies.Error(replies, RespReplies.WrongType);
+                    return;
+                }
+
+                string[] ids = new string[args.Count - 2];
+                for (int i = 2; i < args.Count; i++) ids[i - 2] = args.String(i);
+                replies.AppendInteger(streamValue.XDel(ids));
+                return;
             }
+
+            replies.AppendInteger(0);
         }
 
         /// <summary>
-        /// Handles the XINFO command to get information about streams, groups, or consumers.
+        /// XINFO STREAM|GROUPS|CONSUMERS key ...: stream facts (groups and consumers are not implemented and are empty).
         /// </summary>
-        /// <param name="commandArgs">The command arguments including the subcommand and parameters.</param>
-        /// <returns>A RESP-formatted response with the requested information.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleXinfoCommand(string[] commandArgs)
+        /// <param name="args">The request.</param>
+        /// <param name="replies">The reply buffer.</param>
+        public void HandleXinfoCommand(CommandArguments args, RespReplyBuffer replies)
         {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
+            if (args.Count < 2)
+            {
+                RespReplies.WrongArguments(replies, "xinfo");
+                return;
+            }
 
-            if (commandArgs.Length < 2)
-                return "-ERR wrong number of arguments for 'xinfo' command\r\n";
-
-            string subcommand = commandArgs[1].ToUpper();
-            
+            string subcommand = args.String(1).ToUpper();
             switch (subcommand)
             {
                 case "STREAM":
-                    if (commandArgs.Length < 3)
-                        return "-ERR wrong number of arguments for 'xinfo stream' command\r\n";
-                    return HandleXinfoStreamCommand(commandArgs);
-                    
+                    if (args.Count < 3) RespReplies.WrongArguments(replies, "xinfo stream");
+                    else HandleXinfoStreamCommand(args, replies);
+                    return;
+
                 case "GROUPS":
-                    if (commandArgs.Length < 3)
-                        return "-ERR wrong number of arguments for 'xinfo groups' command\r\n";
-                    return HandleXinfoGroupsCommand(commandArgs);
-                    
+                    if (args.Count < 3) RespReplies.WrongArguments(replies, "xinfo groups");
+                    else replies.AppendArrayHeader(0);
+                    return;
+
                 case "CONSUMERS":
-                    if (commandArgs.Length < 4)
-                        return "-ERR wrong number of arguments for 'xinfo consumers' command\r\n";
-                    return HandleXinfoConsumersCommand(commandArgs);
-                    
+                    if (args.Count < 4) RespReplies.WrongArguments(replies, "xinfo consumers");
+                    else replies.AppendArrayHeader(0);
+                    return;
+
                 default:
-                    return $"-ERR unknown subcommand or wrong number of arguments for '{subcommand}'.\r\n";
+                    RespReplies.Error(replies, "ERR unknown subcommand or wrong number of arguments for '" + subcommand + "'.");
+                    return;
             }
         }
 
-        /// <summary>
-        /// Handles the XINFO STREAM subcommand to get stream information.
-        /// </summary>
-        /// <param name="commandArgs">The command arguments including the key.</param>
-        /// <returns>A RESP-formatted response with detailed stream information.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleXinfoStreamCommand(string[] commandArgs)
-        {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
+        #endregion
 
-            string key = commandArgs[2];
-            
-            if (_Storage.TryGetValue(key, out RedisValue value) && !value.IsExpired)
+
+        #region Private-Methods
+
+        private void HandleXinfoStreamCommand(CommandArguments args, RespReplyBuffer replies)
+        {
+            if (!_Storage.TryGetValue(args.String(2), out RedisValue value) || value.IsExpired)
             {
-                if (value is StreamValue streamValue)
-                {
-                    StringBuilder response = new StringBuilder();
-                    response.Append("*14\r\n"); // Stream info has 14 fields
-                    
-                    // length
-                    response.Append("$6\r\nlength\r\n");
-                    response.Append($":{streamValue.XLen()}\r\n");
-                    
-                    // radix-tree-keys
-                    response.Append("$16\r\nradix-tree-keys\r\n");
-                    response.Append(":1\r\n");
-                    
-                    // radix-tree-nodes
-                    response.Append("$17\r\nradix-tree-nodes\r\n");
-                    response.Append(":2\r\n");
-                    
-                    // groups
-                    response.Append("$6\r\ngroups\r\n");
-                    response.Append(":0\r\n");
-                    
-                    // last-generated-id
-                    response.Append("$17\r\nlast-generated-id\r\n");
-                    response.Append($"${streamValue.LastId.ToString().Length + 2}\r\n{streamValue.LastId}-0\r\n");
-                    
-                    // entries-added
-                    response.Append("$13\r\nentries-added\r\n");
-                    response.Append($":{streamValue.XLen()}\r\n");
-                    
-                    // recorded-first-entry-id
-                    response.Append("$23\r\nrecorded-first-entry-id\r\n");
-                    if (streamValue.Entries.Count > 0)
-                        response.Append($"${streamValue.Entries[0].Id.Length}\r\n{streamValue.Entries[0].Id}\r\n");
-                    else
-                        response.Append("$-1\r\n");
-                    
-                    return response.ToString();
-                }
-                else
-                {
-                    return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
-                }
+                RespReplies.Error(replies, "ERR no such key");
+                return;
             }
-            else
+
+            if (!(value is StreamValue streamValue))
             {
-                return "-ERR no such key\r\n";
+                RespReplies.Error(replies, RespReplies.WrongType);
+                return;
             }
+
+            StringBuilder response = new StringBuilder();
+            response.Append("*14\r\n");
+            response.Append("$6\r\nlength\r\n");
+            response.Append(':').Append(streamValue.XLen()).Append("\r\n");
+            response.Append("$16\r\nradix-tree-keys\r\n");
+            response.Append(":1\r\n");
+            response.Append("$17\r\nradix-tree-nodes\r\n");
+            response.Append(":2\r\n");
+            response.Append("$6\r\ngroups\r\n");
+            response.Append(":0\r\n");
+            response.Append("$17\r\nlast-generated-id\r\n");
+            response.Append('$').Append(streamValue.LastId.ToString().Length + 2).Append("\r\n").Append(streamValue.LastId).Append("-0\r\n");
+            response.Append("$13\r\nentries-added\r\n");
+            response.Append(':').Append(streamValue.XLen()).Append("\r\n");
+            response.Append("$23\r\nrecorded-first-entry-id\r\n");
+            RespReplies.Raw(replies, response.ToString());
+
+            if (streamValue.Entries.Count > 0) RespReplies.Bulk(replies, streamValue.Entries[0].Id);
+            else replies.AppendNullBulk();
         }
 
-        /// <summary>
-        /// Handles the XINFO GROUPS subcommand to get consumer group information.
-        /// </summary>
-        /// <param name="commandArgs">The command arguments including the key.</param>
-        /// <returns>A RESP-formatted response with consumer group information.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleXinfoGroupsCommand(string[] commandArgs)
-        {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
+        #endregion
 
-            string key = commandArgs[2];
-            
-            // For simplicity, return empty array since we don't implement consumer groups
-            return "*0\r\n";
-        }
-
-        /// <summary>
-        /// Handles the XINFO CONSUMERS subcommand to get consumer information.
-        /// </summary>
-        /// <param name="commandArgs">The command arguments including the key and group name.</param>
-        /// <returns>A RESP-formatted response with consumer information.</returns>
-        /// <exception cref="ArgumentNullException">Thrown when commandArgs is null.</exception>
-        public string HandleXinfoConsumersCommand(string[] commandArgs)
-        {
-            if (commandArgs == null)
-                throw new ArgumentNullException(nameof(commandArgs));
-
-            string key = commandArgs[2];
-            string group = commandArgs[3];
-            
-            // For simplicity, return empty array since we don't implement consumer groups
-            return "*0\r\n";
-        }
     }
 }

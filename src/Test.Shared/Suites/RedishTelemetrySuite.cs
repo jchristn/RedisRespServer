@@ -314,7 +314,7 @@ namespace Test.Shared.Suites
                     using (TelemetryCapture capture = new TelemetryCapture(RedishTelemetry.MeterName))
                     using (SweepableStorage storage = new SweepableStorage())
                     {
-                        StringValue value = new StringValue("v");
+                        StringValue value = new StringValue(new byte[] { (byte)'v' });
                         value.ExpiresAt = DateTime.UtcNow.AddSeconds(-1);
                         storage["stale"] = value;
 
@@ -330,7 +330,7 @@ namespace Test.Shared.Suites
                     using (TelemetryCapture capture = new TelemetryCapture(RedishTelemetry.MeterName, RedishTelemetry.ActivitySourceName))
                     using (SweepableStorage storage = new SweepableStorage())
                     {
-                        storage["live"] = new StringValue("v");
+                        storage["live"] = new StringValue(new byte[] { (byte)'v' });
                         await storage.RunSweepAsync();
 
                         Check.True(capture.Sum(RedishTelemetry.ExpirationSweeps, RedishTelemetry.AttributeOutcome, RedishTelemetry.OutcomeSuccess) >= 1);

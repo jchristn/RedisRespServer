@@ -189,6 +189,8 @@ namespace Redish.Server.Commands
             new CommandInfo("incrbyfloat", 3, "write|denyoom|fast", 1, 1, 1, "write|string|fast"),
             new CommandInfo("strlen", 2, "readonly|fast", 1, 1, 1, "read|string|fast"),
             new CommandInfo("getrange", 4, "readonly", 1, 1, 1, "read|string|slow"),
+            new CommandInfo("append", 3, "write|denyoom|fast", 1, 1, 1, "write|string|fast"),
+            new CommandInfo("setrange", 4, "write|denyoom", 1, 1, 1, "write|string|slow"),
             new CommandInfo("hset", -4, "write|denyoom|fast", 1, 1, 1, "write|hash|fast"),
             new CommandInfo("hget", 3, "readonly|fast", 1, 1, 1, "read|hash|fast"),
             new CommandInfo("hdel", -3, "write|fast", 1, 1, 1, "write|hash|fast"),

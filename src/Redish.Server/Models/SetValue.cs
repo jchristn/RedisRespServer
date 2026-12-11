@@ -4,200 +4,150 @@ namespace Redish.Server.Models
     using System.Collections.Generic;
     using System.Linq;
     using RedisResp;
+    using Redish.Server.Utilities;
 
     /// <summary>
-    /// Represents a Redis set value that stores a collection of unique string elements.
+    /// Represents a Redis set: unique byte-array members, compared by content.
     /// </summary>
-    /// <remarks>
-    /// A Redis set is an unordered collection of unique strings. Sets support operations
-    /// like adding, removing, and checking membership of elements. They also provide
-    /// random sampling and set operations. Sets are commonly used for storing unique
-    /// items, tags, or for implementing set-based algorithms in Redis applications.
-    /// </remarks>
     public class SetValue : RedisValue
     {
+
+        #region Public-Members
+
         /// <summary>
         /// Gets the type of this Redis value.
         /// </summary>
-        /// <value>Always returns <see cref="RedisValueType.Set"/>.</value>
+        /// <value>Always <see cref="RedisValueType.Set"/>.</value>
         public override RedisValueType Type => RedisValueType.Set;
 
         /// <summary>
-        /// Gets the set members as a collection of unique strings.
+        /// Gets the members, compared by content (<see cref="ByteArrayComparer"/>).
         /// </summary>
-        /// <value>
-        /// A hash set containing all unique string members of this set.
-        /// The underlying HashSet ensures that all elements are unique and
-        /// provides efficient membership testing and manipulation operations.
-        /// </value>
-        public HashSet<string> Members { get; private set; }
+        public HashSet<byte[]> Members { get; private set; }
+
+        #endregion
+
+
+        #region Private-Members
+
+        #endregion
+
+
+        #region Constructors-and-Factories
 
         /// <summary>
-        /// Initializes a new instance of the <see cref="SetValue"/> class.
+        /// Initializes a new empty set.
         /// </summary>
-        /// <remarks>
-        /// Creates an empty set with no members. Use the various methods to add,
-        /// remove, or query members in the set.
-        /// </remarks>
         public SetValue()
         {
-            Members = new HashSet<string>();
+            Members = new HashSet<byte[]>(ByteArrayComparer.Instance);
         }
 
+        #endregion
+
+
+        #region Public-Methods
+
         /// <summary>
-        /// Adds one or more members to the set.
+        /// Adds members.
         /// </summary>
-        /// <param name="values">The values to add to the set.</param>
-        /// <returns>
-        /// The number of elements that were actually added to the set, excluding any
-        /// duplicates that were already present.
-        /// </returns>
-        /// <exception cref="System.ArgumentNullException">
-        /// Thrown when <paramref name="values"/> is null.
-        /// </exception>
-        /// <remarks>
-        /// This operation is equivalent to the Redis SADD command. If a value already
-        /// exists in the set, it will not be added again, and the count will not
-        /// include such duplicates.
-        /// </remarks>
-        public int SAdd(params string[] values)
+        /// <param name="values">The members, kept without copies.</param>
+        /// <returns>The number of members that were not already present.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when values is null.</exception>
+        public int SAdd(params byte[][] values)
         {
+            if (values == null) throw new ArgumentNullException(nameof(values));
             int count = 0;
-            foreach (string value in values)
+            foreach (byte[] value in values)
             {
-                if (Members.Add(value))
-                    count++;
+                if (Members.Add(value)) count++;
             }
+
             return count;
         }
 
         /// <summary>
-        /// Removes one or more members from the set.
+        /// Removes members.
         /// </summary>
-        /// <param name="values">The values to remove from the set.</param>
-        /// <returns>
-        /// The number of elements that were actually removed from the set.
-        /// Elements that were not present in the set are not counted.
-        /// </returns>
-        /// <exception cref="System.ArgumentNullException">
-        /// Thrown when <paramref name="values"/> is null.
-        /// </exception>
-        /// <remarks>
-        /// This operation is equivalent to the Redis SREM command. If a value does not
-        /// exist in the set, it cannot be removed, and the count will not include
-        /// such non-existent elements.
-        /// </remarks>
-        public int SRem(params string[] values)
+        /// <param name="values">The members.</param>
+        /// <returns>The number removed.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when values is null.</exception>
+        public int SRem(params byte[][] values)
         {
+            if (values == null) throw new ArgumentNullException(nameof(values));
             int count = 0;
-            foreach (string value in values)
+            foreach (byte[] value in values)
             {
-                if (Members.Remove(value))
-                    count++;
+                if (Members.Remove(value)) count++;
             }
+
             return count;
         }
 
         /// <summary>
-        /// Checks if a member exists in the set.
+        /// Gets whether a member is present.
         /// </summary>
-        /// <param name="member">The member to check for existence.</param>
-        /// <returns>
-        /// True if the member exists in the set; otherwise, false.
-        /// </returns>
-        /// <exception cref="System.ArgumentNullException">
-        /// Thrown when <paramref name="member"/> is null.
-        /// </exception>
-        /// <remarks>
-        /// This operation is equivalent to the Redis SISMEMBER command and provides
-        /// efficient O(1) membership testing.
-        /// </remarks>
-        public bool SIsMember(string member)
+        /// <param name="member">The member.</param>
+        /// <returns>True when present.</returns>
+        public bool SIsMember(byte[] member)
         {
             return Members.Contains(member);
         }
 
         /// <summary>
-        /// Gets all members of the set.
+        /// Gets every member.
         /// </summary>
-        /// <returns>
-        /// An array containing all members of the set. The order of elements
-        /// in the returned array is not guaranteed to be consistent.
-        /// </returns>
-        /// <remarks>
-        /// This operation is equivalent to the Redis SMEMBERS command. Since sets
-        /// are unordered, the returned elements may appear in any order and this
-        /// order may change between calls.
-        /// </remarks>
-        public string[] SMembers()
+        /// <returns>The members (the stored arrays).</returns>
+        public byte[][] SMembers()
         {
             return Members.ToArray();
         }
 
         /// <summary>
-        /// Gets the cardinality (number of members) of the set.
+        /// Gets the number of members.
         /// </summary>
-        /// <returns>The total number of unique members in the set.</returns>
-        /// <remarks>
-        /// This operation is equivalent to the Redis SCARD command and provides
-        /// the count of unique elements in the set.
-        /// </remarks>
-        public int SCard() => Members.Count;
+        /// <returns>The cardinality.</returns>
+        public int SCard()
+        {
+            return Members.Count;
+        }
 
         /// <summary>
-        /// Removes and returns a random member from the set.
+        /// Removes and returns a member.
         /// </summary>
-        /// <returns>
-        /// A random member that was removed from the set, or null if the set is empty.
-        /// </returns>
-        /// <remarks>
-        /// This operation is equivalent to the Redis SPOP command. The member is
-        /// permanently removed from the set. If the set becomes empty after this
-        /// operation, subsequent calls will return null until new members are added.
-        /// </remarks>
-        public string? SPop()
+        /// <returns>The member, or null when the set is empty.</returns>
+        public byte[]? SPop()
         {
             if (Members.Count == 0) return null;
-            string member = Members.First();
+            byte[] member = Members.First();
             Members.Remove(member);
             return member;
         }
 
         /// <summary>
-        /// Returns one or more random members from the set without removing them.
+        /// Gets up to count random members (possibly repeated), without removing them.
         /// </summary>
-        /// <param name="count">The number of random members to return. Defaults to 1.</param>
-        /// <returns>
-        /// An array containing up to <paramref name="count"/> random members from the set.
-        /// If the set contains fewer members than requested, all members are returned.
-        /// Returns an empty array if the set is empty.
-        /// </returns>
-        /// <exception cref="System.ArgumentException">
-        /// Thrown when <paramref name="count"/> is negative.
-        /// </exception>
-        /// <remarks>
-        /// This operation is equivalent to the Redis SRANDMEMBER command. The members
-        /// are not removed from the set and may be returned again in subsequent calls.
-        /// The same member may appear multiple times in the result if the requested
-        /// count exceeds the set size, but this implementation limits results to unique members.
-        /// </remarks>
-        public string[] SRandMember(int count = 1)
+        /// <param name="count">The number wanted.</param>
+        /// <returns>The members.</returns>
+        /// <exception cref="ArgumentException">Thrown when count is negative.</exception>
+        public byte[][] SRandMember(int count = 1)
         {
-            if (count < 0)
-                throw new ArgumentException("Count cannot be negative.", nameof(count));
+            if (count < 0) throw new ArgumentException("Count cannot be negative.", nameof(count));
+            if (Members.Count == 0) return Array.Empty<byte[]>();
 
-            if (Members.Count == 0) return new string[0];
-            
-            Random random = new Random();
-            string[] members = Members.ToArray();
-            List<string> result = new List<string>();
-            
-            for (int i = 0; i < Math.Min(count, members.Length); i++)
-            {
-                result.Add(members[random.Next(members.Length)]);
-            }
-            
-            return result.ToArray();
+            byte[][] members = Members.ToArray();
+            int take = Math.Min(count, members.Length);
+            byte[][] result = new byte[take][];
+            for (int i = 0; i < take; i++) result[i] = members[Random.Shared.Next(members.Length)];
+            return result;
         }
+
+        #endregion
+
+
+        #region Private-Methods
+
+        #endregion
+
     }
 }
