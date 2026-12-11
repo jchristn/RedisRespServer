@@ -3,6 +3,8 @@ import { useLocale } from '../i18n';
 import Icon from './Icon';
 import './Sidebar.css';
 
+/* global __APP_VERSION__ */
+
 export const NAV_ITEMS = [
   { path: '/overview', icon: 'overview', key: 'overview' },
   { path: '/databases', icon: 'database', key: 'databases' },
@@ -42,6 +44,7 @@ export default function Sidebar() {
           <span className="sidebar-label">{t('nav.docs')}</span>
           <Icon name="external" size={12} className="icon-flip-rtl" />
         </a>
+        <div className="sidebar-version" dir="ltr">v{__APP_VERSION__}</div>
       </div>
     </aside>
   );

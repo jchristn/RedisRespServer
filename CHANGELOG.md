@@ -15,6 +15,7 @@ Dashboard (`jchristn77/redish-ui:v0.6.0`, rebuilt)
   key's value for one render and showed it with the new key's viewer (for example a sorted set's `{member, score}`
   list in the string viewer). The panel now starts fresh for each key and type, and the string viewer shows any
   non-string value as JSON.
+- The sidebar shows the dashboard's version beneath "Command reference", read from `package.json` at build time.
 
 ---
 
